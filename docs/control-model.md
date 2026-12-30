@@ -254,8 +254,10 @@ geometry and fresh feedback. Keep waypoints, timing, acceleration and
 jerk overrides in single-group steps.
 
 The [geometry checks](control-invariants.md#geometry-guards) cover modeled
-parts on that controller. Verify workspace clearance separately, including
-the path of a moving chassis.
+parts on that controller, including stationary sibling clearance pre-checks for
+coordinated steps, single-group planned moves, direct planned moves, and IK
+pose previews. Verify workspace clearance separately, including the path of a
+moving chassis.
 
 ## Compile before running
 

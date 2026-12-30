@@ -527,3 +527,135 @@ fn test_link(
     )
     .unwrap()
 }
+
+fn synthetic_sibling_config(dir: &std::path::Path, x: f64, y: f64) -> ControllerConfig {
+    let urdf_path = dir.join("sibling.urdf");
+    if !urdf_path.exists() {
+        let urdf = r#"<robot name="test">
+            <link name="base"/><link name="arm"/>
+            <link name="tip"><collision><origin xyz="0.3 0 0"/><geometry><box size="0.08 0.08 0.08"/></geometry></collision></link>
+            <joint name="a" type="revolute"><parent link="base"/><child link="arm"/><axis xyz="0 0 1"/><limit lower="-2" upper="2" effort="10" velocity="3"/></joint>
+            <joint name="b" type="revolute"><parent link="arm"/><child link="tip"/><axis xyz="0 0 1"/><limit lower="-2" upper="2" effort="10" velocity="3"/></joint>
+        </robot>"#;
+        std::fs::write(&urdf_path, urdf).unwrap();
+    }
+    let mut input = config().into_input();
+    input.urdf = urdf_path.to_string_lossy().into_owned();
+    input.driven_joints = vec!["a".into(), "b".into()];
+    input.base_pose = Some(hebbian_contracts::BasePose {
+        position_meters: [x, y, 0.0],
+        yaw_radians: 0.0,
+    });
+    input.self_collision = Some(crate::config::SelfCollisionConfig {
+        penetration_tolerance_meters: 0.003,
+        allowed_collision_pairs: Vec::new(),
+    });
+    input.trace_directory = dir.join("traces").to_string_lossy().into_owned();
+    ControllerConfig::try_from(input).unwrap()
+}
+
+fn direct_move_command(target: [f64; 2]) -> hebbian_contracts::Command {
+    hebbian_contracts::Command::Move {
+        label: "direct_move".into(),
+        plan: hebbian_contracts::CornerPlan {
+            segments: vec![hebbian_contracts::Segment {
+                initial_gripper_angle: None,
+                final_gripper_angle: None,
+                pass_through: None,
+                label: "go".into(),
+                corners: vec![vec![0.0, 0.0], target.to_vec()],
+                minimum_duration_seconds: None,
+                destination_position: None,
+                destination_quaternion: None,
+            }],
+            peak_speed: 1.0,
+            trajectory_limits: None,
+        },
+        joint_speed: hebbian_contracts::JointSpeed::new(1.0).unwrap(),
+        path_limited: None,
+        pose_limited: None,
+    }
+}
+
+#[test]
+fn serve_requests_checks_direct_moves_against_stationary_siblings_off_the_motor_thread() {
+    use crate::control_group::Now;
+    use crate::control_group_requests::control_group_channel;
+    use crate::plant::NoPhysicsStandIn;
+    use hebbian_contracts::RejectionReason;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    for blocked in [false, true] {
+        let left_config = synthetic_sibling_config(dir.path(), 0.0, 0.0);
+        let sibling_config = if blocked {
+            synthetic_sibling_config(dir.path(), -0.091, 0.215)
+        } else {
+            synthetic_sibling_config(dir.path(), 4.0, 0.0)
+        };
+        let mut left_plant = NoPhysicsStandIn::at(vec![0.0, 0.0], 0.0);
+        let mut sibling_plant = NoPhysicsStandIn::at(vec![0.0, 0.0], 0.0);
+        let (_left_link, left_endpoint) = test_link(&left_config);
+        let mut left_endpoint = Some(left_endpoint);
+        let (_sibling_link, sibling_endpoint) = test_link(&sibling_config);
+        let mut sibling_endpoint = Some(sibling_endpoint);
+        let mut runners = vec![
+            super::runner_for(
+                "left",
+                &mut left_plant,
+                &mut left_endpoint,
+                &left_config,
+                Some(std::path::Path::new(&left_config.trace_directory)),
+                super::TrajectoryTracking::default(),
+            )
+            .ok()
+            .unwrap(),
+            super::runner_for(
+                "sibling",
+                &mut sibling_plant,
+                &mut sibling_endpoint,
+                &sibling_config,
+                Some(std::path::Path::new(&sibling_config.trace_directory)),
+                super::TrajectoryTracking::default(),
+            )
+            .ok()
+            .unwrap(),
+        ];
+        let now = Now::current();
+        runners[0].state.core.enabled(&[0.0, 0.0], None, now);
+        runners[1].state.core.observe(now, &[0.0, 0.0], None, None);
+        let (left_handle, left_inbox) = control_group_channel();
+        runners[0].inbox = left_inbox;
+        let answer = left_handle
+            .submit_unawaited(direct_move_command([0.55, 0.0]), 0, None)
+            .unwrap();
+        let mut next_request_control_group = 0;
+        let mut clearance = super::GroupClearanceWorker::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let outcome = loop {
+            super::serve_requests(
+                &mut runners,
+                Duration::from_millis(5),
+                &mut next_request_control_group,
+                &mut clearance,
+            );
+            if let Ok(result) = answer.try_recv() {
+                break result;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        if blocked {
+            let refusal = outcome.expect_err("blocked direct move must be refused");
+            assert_eq!(refusal.reason, RejectionReason::InvalidTarget);
+            assert!(refusal.detail.contains("left") && refusal.detail.contains("sibling"));
+            assert!(runners[0].state.core.next_job().is_none());
+        } else {
+            assert!(outcome.is_ok(), "{outcome:?}");
+            assert!(runners[0].state.core.next_job().is_some());
+        }
+        for runner in runners {
+            let _ = runner.trace.map(crate::trace::TraceWriter::finish);
+        }
+    }
+}

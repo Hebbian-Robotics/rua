@@ -97,7 +97,8 @@ and keep a physical power cutoff accessible.
      --configuration-directory "$HOME/.config/rua/configuration"
    ```
 
-   Before enabling, move each joint gently with
+   Run the printed [controller command](controller.md#start-a-controller-on-the-server-host)
+   in another terminal and wait for feedback. Before enabling, move each joint gently with
    torque off and compare SDK measured joints and tool poses to the physical
    arm and bundled model. Verify signs, offsets, calibrated endpoints and gripper
    travel on this assembly. Check the configured model in the viewer before motion.

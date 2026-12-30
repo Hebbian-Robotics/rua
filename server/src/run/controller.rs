@@ -44,8 +44,6 @@ pub(crate) fn run_controller(arguments: ControllerArguments) -> anyhow::Result<(
         server_endpoint,
         pair,
         connection_file,
-        server_pid,
-        instance,
         socket_directory,
         plant_lag_seconds,
         hardware,
@@ -73,7 +71,11 @@ pub(crate) fn run_controller(arguments: ControllerArguments) -> anyhow::Result<(
             .map(|path| claim_saved_connection(path, pair, server_endpoint.clone()))
             .transpose()?;
         let address = if pair { None } else { server_endpoint };
-        let target = ControllerTarget::load(address, None, connection_file)?;
+        let target = ControllerTarget::load(address, connection_file)?;
+        ensure!(
+            target.shared.is_none(),
+            "The split motor service requires a network assignment"
+        );
         return network::run(
             &target,
             &directory,
@@ -86,14 +88,32 @@ pub(crate) fn run_controller(arguments: ControllerArguments) -> anyhow::Result<(
         .filter(|_| !managed_child && (pair || server_endpoint.is_none()))
     {
         ensure!(
-            control_groups.is_empty() && server_pid.is_none() && instance.is_none(),
+            control_groups.is_empty(),
             "A saved connection uses the server's control group assignment"
         );
         let _connection_lock = claim_saved_connection(path, pair, server_endpoint)?;
         return run_enrolled(path, &plants);
     }
-    let target = ControllerTarget::load(server_endpoint, instance, connection_file)?;
-    let result = run_configured(&control_groups, &target, server_pid, &plants, managed_child);
+    let target = ControllerTarget::load(server_endpoint, connection_file)?;
+    let (control_groups, plants) = if let Some(shared) = &target.shared {
+        use crate::controller_connection::PlantSelection;
+        ensure!(
+            !hardware && plants.socket_directory.is_none(),
+            "The connection file selects the controller backend"
+        );
+        let mut plants = plants;
+        match &shared.assignment.plant {
+            PlantSelection::ConfiguredHardware => plants.hardware = true,
+            PlantSelection::Simulator { socket_directory } => {
+                plants.socket_directory = Some(socket_directory.clone());
+            }
+            PlantSelection::NoPhysicsStandIn => {}
+        }
+        (&shared.assignment.control_groups, plants)
+    } else {
+        (&control_groups, plants)
+    };
+    let result = run_configured(control_groups, &target, &plants, managed_child);
     retry_connection(result, managed_child)
 }
 
@@ -477,6 +497,10 @@ fn run_connected(
             Recovery::Guard
         },
         move |deadline| {
+            ensure!(
+                reconnect_target.assignment_is_active(),
+                "Controller assignment retired"
+            );
             let instance = ControllerInstanceId(*Uuid::new_v4().as_bytes());
             let socket = handle.block_on(async {
                 tokio::time::timeout(
@@ -573,7 +597,6 @@ fn wait_for_hardware(
 fn run_configured(
     control_group_arguments: &[(String, PathBuf)],
     target: &ControllerTarget,
-    server_pid: Option<u32>,
     plants: &PlantOptions,
     managed: bool,
 ) -> anyhow::Result<()> {
@@ -609,11 +632,14 @@ fn run_configured(
             }),
     )?;
     let startup = plants.prepare(&control_groups, downloaded.is_some(), || {
-        shutdown_requested.load(Ordering::Acquire)
-            || server_pid.is_some_and(|pid| std::os::unix::process::parent_id() != pid)
+        shutdown_requested.load(Ordering::Acquire) || !target.assignment_is_active()
     })?;
     // INVARIANT: Simulator sockets are ready before connecting. Hardware waits
     // for a live connection so a managed controller can report startup failures.
+    ensure!(
+        target.assignment_is_active(),
+        "Controller assignment retired"
+    );
     let (runtime, mut socket) = connect_for_startup(target, &control_groups, configuration_id)?;
     let setups_and_links = match startup {
         PlantStartup::Ready(setups) => setups,

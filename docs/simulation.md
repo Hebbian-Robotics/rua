@@ -25,8 +25,14 @@ uv run cargo run --locked -p hebbian-rua-server -- serve --local-only-no-remote-
   --work-directory /tmp/hebbian-server
 ```
 
-When the server logs `Simulator plant sockets are ready`, start MuJoCo in a
-second terminal:
+Start the controller in a second terminal.
+
+```sh
+target/debug/hebbian-rua-server controller --connection-file /tmp/hebbian-server/controllers/main/controller.connection
+```
+
+When the controller logs `Simulator plant sockets are ready`, start MuJoCo in a
+third terminal.
 
 ```sh
 uv run --locked python examples/mujoco_sim/run.py \
@@ -41,7 +47,7 @@ server command.
 
 Wait for populated `measured_joints` in
 `cargo run --locked -p hebbian-rua --bin rua -- state --raw`. Then run the
-[Python example](../examples/python/hello_robot.py) in a third terminal:
+[Python example](../examples/python/hello_robot.py) in a fourth terminal:
 
 ```sh
 uv run --locked python examples/python/hello_robot.py --no-record
@@ -53,7 +59,7 @@ to it, and opens the gripper after the move completes.
 
 For two arms, set `--configuration-directory` to
 [`examples/mujoco_sim/configuration-bimanual`](../examples/mujoco_sim/configuration-bimanual/controllers/main.json)
-and restart the server and MuJoCo. Pass `--control-group left` or
+and restart the server, controller and MuJoCo. Pass `--control-group left` or
 `--control-group right` to `hello_robot.py` to select one.
 
 ## Run an ONNX policy
@@ -73,7 +79,7 @@ ORT_DYLIB_PATH=/absolute/path/to/libonnxruntime.so \
 ```
 
 Use the library for your platform, such as `libonnxruntime.dylib` on macOS.
-Start MuJoCo in the second terminal as above. Use pose goals to exercise the
+Set `ORT_DYLIB_PATH` for the controller too. Start the controller and MuJoCo as above. Use pose goals to exercise the
 policy adapter. The example profile supplies controller settings; you supply the
 model.
 

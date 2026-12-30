@@ -451,7 +451,18 @@ def query_history(directory: Path, statement: str, output: TextIO) -> None:
                 "Query returned duplicate column names; use distinct SQL aliases"
             )
         for row in cursor:
-            print(json.dumps(dict(zip(columns, row, strict=True))), file=output)
+            record = dict(zip(columns, row, strict=True))
+            try:
+                line = json.dumps(record, allow_nan=False)
+            except ValueError as error:
+                raise HistoryArchiveError(
+                    "Query returned a non-finite number that JSON cannot represent"
+                ) from error
+            except TypeError as error:
+                raise HistoryArchiveError(
+                    "Query returned a BLOB. Use hex() in the query to return text."
+                ) from error
+            print(line, file=output)
 
 
 def history_command(arguments: list[str], output: TextIO) -> None:

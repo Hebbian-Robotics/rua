@@ -207,13 +207,27 @@ export function createServerLifecycle(
         );
   }
 
-  function deliverRunRecord(record: Extract<RunRecord, { seq: number }>): void {
+  function advanceRunCursor(sequence: number, streamInstance: string): void {
+    // WHY: Pair the instance with the sequence before listeners run. A listener may
+    // close, restart or throw, and the next reconnect must not send the new sequence
+    // with the old instance.
+    runAfter = sequence;
+    runInstance = streamInstance;
+  }
+
+  function deliverRunRecord(
+    record: Extract<RunRecord, { seq: number }>,
+    streamInstance: string,
+  ): void {
     if (runAfter !== undefined && record.seq <= runAfter) return;
-    runAfter = record.seq;
+    advanceRunCursor(record.seq, streamInstance);
     for (const listener of runRecordListeners) listener(record);
   }
 
-  function receive(incoming: IncomingServerMessage): void {
+  function receive(
+    incoming: IncomingServerMessage,
+    streamInstance: string,
+  ): void {
     if (incoming.kind === "unknown") {
       console.warn("Ignoring unknown server event", incoming.wireKind);
     }
@@ -227,9 +241,11 @@ export function createServerLifecycle(
       .with({ kind: "run" }, ({ run }) => {
         for (const listener of runListeners) listener(run);
       })
-      .with({ kind: P.union("run_event", "run_span") }, deliverRunRecord)
+      .with({ kind: P.union("run_event", "run_span") }, (record) =>
+        deliverRunRecord(record, streamInstance),
+      )
       .with({ kind: "run_resync" }, (message) => {
-        runAfter = message.newest;
+        advanceRunCursor(message.newest, streamInstance);
         for (const listener of runRecordListeners) listener(message);
       })
       .with({ kind: "job_run_state" }, ({ job_run: jobRun }) => {
@@ -259,9 +275,7 @@ export function createServerLifecycle(
       if (event.kind === "run" && incoming.kind !== "snapshot") {
         yield* attempt(() => {
           if (reader.aborted) return;
-          receive(incoming);
-          if (reader.aborted) return;
-          runInstance = runStreamInstance;
+          receive(incoming, runStreamInstance);
         });
         return;
       }
@@ -288,10 +302,10 @@ export function createServerLifecycle(
           runInstance ??= incoming.serverInstanceId;
           for (const message of incoming.messages) {
             if (reader.aborted) return;
-            receive(message);
+            receive(message, runStreamInstance);
           }
         } else {
-          receive(incoming);
+          receive(incoming, runStreamInstance);
         }
         if (reader.aborted) return;
         eventCursor = event.id || eventCursor;

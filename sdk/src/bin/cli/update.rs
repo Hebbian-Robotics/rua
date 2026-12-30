@@ -85,12 +85,12 @@ fn installable_version(
     Ok(version)
 }
 
-fn platform_archive() -> Result<&'static str, String> {
+pub(super) fn platform_archive() -> Result<&'static str, String> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("linux", "x86_64") => Ok("rua-linux-amd64.tar.gz"),
         ("linux", "aarch64") => Ok("rua-linux-arm64.tar.gz"),
         ("macos", "aarch64") => Ok("rua-macos-arm64.tar.gz"),
-        _ => Err("Standalone updates are unavailable on this platform.".to_owned()),
+        _ => Err("RUA release binaries are unavailable on this platform.".to_owned()),
     }
 }
 

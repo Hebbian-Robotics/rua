@@ -3,7 +3,8 @@ import json
 from typing import Literal
 
 import pytest
-from anthropic.types import Message
+from anthropic.types import Message, MessageParam
+from anthropic.types.beta import BetaMessage, BetaMessageParam
 from google.genai import types
 from openai.types.chat import ChatCompletion
 from openai.types.responses import Response
@@ -18,7 +19,10 @@ from hebbian_rua import (
     RuaClient,
     default_formatter,
 )
-from hebbian_rua.client.llm.anthropic import AnthropicRobotTools
+from hebbian_rua.client.llm.anthropic import (
+    AnthropicRobotTools,
+    AnthropicThreadRobotTools,
+)
 from hebbian_rua.client.llm.gemini import GeminiRobotTools
 from hebbian_rua.client.llm.openai import OpenAIRobotTools
 from hebbian_rua.client.llm.openai_chat import OpenAIChatRobotTools
@@ -385,6 +389,60 @@ def test_provider_turn_preserves_history_correlation_and_robot_errors(
                 True,
             ]
             assert not turn.should_stop
+
+    asyncio.run(asyncio.wait_for(exercise(), timeout=10))
+
+
+@pytest.mark.parametrize("adapter_kind", ["messages", "thread"])
+def test_anthropic_refusal_runs_no_tools_and_ends_the_turn(
+    adapter_kind: Literal["messages", "thread"],
+) -> None:
+    async def exercise() -> None:
+        async with (
+            scripted_http_server() as server,
+            RuaClient(server.url) as client,
+        ):
+            robot = RobotTools(
+                client,
+                "follower",
+                configuration=RobotToolConfiguration(
+                    tools=("observe_robot", "run_job")
+                ),
+            )
+            adapter = (
+                AnthropicRobotTools(robot)
+                if adapter_kind == "messages"
+                else AnthropicThreadRobotTools(robot)
+            )
+            captured = await adapter.observe()
+
+            async def execute(
+                stop_reason: str,
+            ) -> RobotToolTurn[MessageParam] | RobotToolTurn[BetaMessageParam]:
+                fields = anthropic_response().model_dump()
+                fields["stop_reason"] = stop_reason
+                if isinstance(adapter, AnthropicRobotTools):
+                    return await adapter.execute(
+                        Message.model_validate(fields),
+                        expected_revisions=captured.revisions,
+                    )
+                return await adapter.execute(
+                    BetaMessage.model_validate(fields),
+                    expected_revisions=captured.revisions,
+                )
+
+            # WHY: The same tool_use blocks must run when the reply is not a refusal.
+            control = await execute("tool_use")
+            assert [result.call.call_id for result in control.results] == [
+                "first",
+                "second",
+                "invalid",
+            ]
+
+            refused = await execute("refusal")
+            assert refused.results == []
+            assert refused.messages == []
+            assert not refused.should_stop
 
     asyncio.run(asyncio.wait_for(exercise(), timeout=10))
 

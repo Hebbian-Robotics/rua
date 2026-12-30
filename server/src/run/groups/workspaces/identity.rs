@@ -431,11 +431,15 @@ impl Provider {
             .map(|subject| self.account_actor(subject, expires_at)))
     }
 
-    fn accepts_connected_apps(&self) -> bool {
+    pub(super) fn accepts_connected_apps(&self) -> bool {
         match &self.verifier {
             Verifier::Introspection { .. } => false,
             Verifier::Extension(verifier) => verifier.accepts_connected_apps(),
         }
+    }
+
+    pub(super) const fn token_issuer(&self) -> tokens::TokenIssuer {
+        self.token_issuer
     }
 
     pub(super) const fn concurrency_limits(&self) -> ConcurrencyLimits {
@@ -468,7 +472,7 @@ fn valid_bearer(token: &str) -> bool {
         })
 }
 
-enum ApiCredentials {
+pub(super) enum ApiCredentials {
     SignIn,
     SignInOrApiToken(Workspaces),
 }
@@ -588,7 +592,7 @@ impl Provider {
     }
 }
 
-async fn authenticate(
+pub(super) async fn authenticate(
     State((provider, credentials)): State<(Provider, Arc<ApiCredentials>)>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     mut request: Request,
@@ -614,7 +618,7 @@ async fn authenticate(
     unauthorized()
 }
 
-async fn limit_public_requests(
+pub(super) async fn limit_public_requests(
     State(provider): State<Provider>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request,
@@ -688,23 +692,7 @@ async fn advertise_mcp_sign_in(
     response
 }
 
-fn mcp_routes(provider: &Provider, state: &Workspaces) -> Router<Workspaces> {
-    let endpoint =
-        mcp::routes(state, Some(provider.clone())).route_layer(middleware::from_fn_with_state(
-            (
-                provider.clone(),
-                Arc::new(ApiCredentials::SignInOrApiToken(state.clone())),
-            ),
-            authenticate,
-        ));
-    if provider.accepts_connected_apps() {
-        with_sign_in_discovery(endpoint, provider)
-    } else {
-        endpoint
-    }
-}
-
-fn with_sign_in_discovery<S: Clone + Send + Sync + 'static>(
+pub(super) fn with_sign_in_discovery<S: Clone + Send + Sync + 'static>(
     endpoint: Router<S>,
     provider: &Provider,
 ) -> Router<S> {
@@ -724,45 +712,6 @@ fn with_sign_in_discovery<S: Clone + Send + Sync + 'static>(
                     limit_public_requests,
                 )),
         )
-}
-
-pub(super) fn routes(
-    provider: Provider,
-    state: Workspaces,
-    minimum: Option<semver::Version>,
-) -> Router {
-    let robots = super::robot_routes(Some(provider.clone()), minimum).route_layer(
-        middleware::from_fn_with_state(
-            (
-                provider.clone(),
-                Arc::new(ApiCredentials::SignInOrApiToken(state.clone())),
-            ),
-            authenticate,
-        ),
-    );
-    let api =
-        super::account_routes(provider.token_issuer)
-            .route_layer(middleware::from_fn_with_state(
-                (provider.clone(), Arc::new(ApiCredentials::SignIn)),
-                authenticate,
-            ))
-            .merge(robots)
-            .merge(mcp_routes(&provider, &state))
-            .merge(super::recordings::download_routes().route_layer(
-                middleware::from_fn_with_state(provider.clone(), limit_public_requests),
-            ))
-            .with_state(state)
-            .route("/rua-cloud.json", get(profile).with_state(provider));
-    api.layer(axum::middleware::from_fn(
-        |request: Request, next: Next| async move {
-            let mut response = next.run(request).await;
-            response.headers_mut().insert(
-                header::CACHE_CONTROL,
-                header::HeaderValue::from_static("no-store"),
-            );
-            response
-        },
-    ))
 }
 
 #[cfg(test)]

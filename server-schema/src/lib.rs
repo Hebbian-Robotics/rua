@@ -4,10 +4,10 @@ use hebbian_contracts::{
     CommandSubmissionRequest, CompilationOutcome, CompiledJob, ControllerPairingCode,
     ControllerStatus, CreateWorkspaceRequest, CreateWorkspaceResponse, Job, JobCameraHistory,
     JobRun, LiveRun, MediaStatusReport, ObservationAnswer, ObservationRequest, OperationCompletion,
-    OperationStatus, PosePreviewBatchRequest, PosePreviewBatchResponse, ReconnectRequest,
-    RecordingStatus, Recordings, RobotState, RoomAccess, RunEvent, RunSpansRequest,
-    ServerCapabilities, ServerInstance, ServerMessage, ServerVersion, SimPlantContract,
-    SubmitJobRunRequest, TraceFile, WorkspaceMemberships,
+    OperationStatus, PosePreviewBatchRequest, PosePreviewBatchResponse, RecordingStatus,
+    Recordings, RobotState, RoomAccess, RunEvent, RunSpansRequest, ServerCapabilities,
+    ServerInstance, ServerMessage, ServerVersion, SimPlantContract, SubmitJobRunRequest, TraceFile,
+    WorkspaceMemberships,
 };
 use schemars::generate::SchemaSettings;
 use schemars::transform::RemoveRefSiblings;
@@ -951,16 +951,6 @@ fn routes() -> Vec<Route> {
             "Issue a one-time pairing code with the configured group's bearer credential. A new code replaces the pending code and expires after 15 minutes.",
             None,
             Reply::Json(schema_of::<ControllerPairingCode>),
-            false,
-        ),
-        route(
-            Scope::Robot,
-            "reconnect_controller_group",
-            HttpMethod::Post,
-            "/controller/reconnect",
-            "Reconnect one locally supervised controller after the operator supports its control groups.",
-            Some(schema_of::<ReconnectRequest>),
-            Reply::Json(schema_of::<ControllerStatus>),
             false,
         ),
         route(

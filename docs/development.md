@@ -28,7 +28,9 @@ Tests cover
 
 Server integration tests also run the packed TypeScript SDK against a
 deterministic server and camera. The installed-wheel check exercises the
-installed SDK and client command tree.
+installed SDK and client command tree. Set `RUA_WHEEL_TEST_SERVER` to the
+absolute path of a separately built server to also connect the installed
+controller to a simulated robot and check feedback from the installed CLI.
 Use it when validating packaging or launch changes.
 
 The optional SO-101 policy preview tests exercise the real model through ONNX
@@ -118,6 +120,8 @@ where their compilation overlapped.
 
 Host builds using `cargo build --release` or `cargo run --release` use ThinLTO,
 as does the `python-extension` profile used to build Python wheels.
+The Check workflow skips Rust optimization and LTO for the Python extension
+and the CLI bundled in test wheels. Publish builds and tests optimized wheels.
 Use the default Cargo development profile for edit-build-test loops. It
 keeps incremental builds and skips link-time optimization across crates.
 

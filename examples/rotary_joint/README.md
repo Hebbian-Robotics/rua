@@ -19,7 +19,9 @@ target/debug/hebbian-rua-server serve \
   --local-only-no-remote-cameras
 ```
 
-In another shell at the checkout root, check that the server lists only
+Run the printed [controller command](../../docs/controller.md#start-a-controller-on-the-server-host)
+with `target/debug/hebbian-rua-server` in another terminal. Once connected,
+in a third shell at the checkout root, check that the server lists only
 `turntable`. Its capabilities should report `supports_joint_moves` as true
 and `supports_pose_moves` as false, with `gripper_access` set to null, even while disabled.
 
@@ -40,7 +42,7 @@ target/debug/rua disconnect
 ```
 
 The job should complete with the platform near 30° (0.524 radians).
-`disable` returns it to its initial angle. Stop the server with Ctrl+C.
+`disable` returns it to its initial angle. Stop the controller and server with Ctrl+C.
 
 ## Adapt the example
 

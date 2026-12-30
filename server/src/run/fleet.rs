@@ -13,7 +13,7 @@ use super::groups::{ControllerLifecycleManager, RetirementOutcome};
 pub(super) const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 // WHY: Operators read what the server did with each record, including why a
-// controller failed to start, beside the record itself.
+// controller listener failed to start, beside the record itself.
 #[derive(Default)]
 pub(super) struct FleetStatus(std::sync::Mutex<BTreeMap<String, ControllerRunState>>);
 
@@ -173,7 +173,7 @@ impl Reconciler {
             });
         match started {
             Ok(()) => {
-                tracing::info!(controller, "Started controller");
+                tracing::info!(controller, "Started controller listener");
                 self.status.set(controller, ControllerRunState::Running);
                 self.running.insert(controller.to_owned(), provisioning);
             }
@@ -182,7 +182,7 @@ impl Reconciler {
                 tracing::error!(
                     controller,
                     error = format!("{error:#}"),
-                    "Could not start controller"
+                    "Could not start controller listener"
                 );
                 self.generation = None;
                 self.source.release(controller);

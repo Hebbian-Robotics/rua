@@ -1,10 +1,9 @@
 import asyncio
 import contextlib
 import os
-import shutil
 import signal
+import socket
 import subprocess
-import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -28,7 +27,6 @@ from tests.fixture_server import (
     CONTROL_GROUP,
     MUJOCO_PROFILE,
     REPOSITORY_ROOT,
-    controller_pid,
     robot_url,
     server_process,
     wait_until_server_live,
@@ -52,14 +50,36 @@ def test_server_termination_waits_for_clean_controller_exit(
         asyncio.run(enable_control_group(server, CONTROL_GROUP))
         running_server.process.terminate()
         assert running_server.process.wait(timeout=25) == 0
-        wait_until(
-            lambda: any(
-                "Controller shut down cleanly" in line
-                for line in list(running_server.recent_errors)
-            ),
-            timeout=2,
-            message="server did not report a clean controller exit",
-        )
+        assert running_server.controller is not None
+        # INVARIANT: A clean server shutdown retires the assignment and allows a service restart.
+        assert running_server.controller.wait(timeout=10) == 75
+
+
+@pytest.mark.server
+def test_controller_exits_if_server_dies_during_simulator_handshake(
+    server_binary: Path,
+) -> None:
+    with (
+        tempfile.TemporaryDirectory(prefix="rua-handshake-", dir="/tmp") as directory,
+        server_process(
+            server_binary,
+            "--simulator-reply-seconds",
+            "60",
+            mode="simulator",
+            work_directory=Path(directory),
+        ) as running_server,
+        socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as simulator,
+    ):
+        plant = Path(directory) / "arm.plant.sock"
+        wait_until(plant.is_socket)
+        simulator.settimeout(5)
+        simulator.connect(str(plant))
+        # WHY: An incomplete hello keeps the controller waiting for more bytes.
+        simulator.sendall(b'{"protocol_version":' + b" " * 512 * 1024)
+        running_server.process.kill()
+        assert running_server.controller is not None
+        running_server.controller.wait(timeout=5)
+        assert simulator.recv(1) == b""
 
 
 @pytest.mark.server
@@ -98,7 +118,7 @@ def test_simulated_controller_exits_and_stops_tracing_when_server_is_killed(
         ThreadPoolExecutor(max_workers=1) as simulator,
     ):
         server = running_server.process
-        controller = psutil.Process(wait_for_value(lambda: controller_pid(server.pid)))
+        controller = psutil.Process(wait_for_value(running_server.controller_pid))
 
         def controller_exited() -> bool:
             # WHY: An orphan may remain a zombie until the container reaps it.
@@ -145,7 +165,7 @@ def test_draining_server_rejects_new_work_and_keeps_program_outcomes(
     with server_process(server_binary) as running_server:
         server = running_server.http_server()
         wait_until_server_live(server)
-        child = wait_for_value(lambda: controller_pid(running_server.process.pid))
+        child = wait_for_value(running_server.controller_pid)
         with httpx2.Client(base_url=robot_url(server), timeout=3) as client:
             request = {
                 "request_id": str(uuid4()),
@@ -240,23 +260,14 @@ def test_second_server_cannot_overwrite_an_active_work_directory(
 
 
 @pytest.mark.server
-@pytest.mark.skipif(sys.platform != "linux", reason="requires /proc/self/exe")
-def test_server_reconnects_disabled_using_its_running_binary(
+def test_replacement_controller_starts_disabled_after_interrupted_motion(
     tmp_path: Path, server_binary: Path
 ) -> None:
-    installed_binary = tmp_path / "server-before-upgrade"
-    shutil.copy2(server_binary, installed_binary)
-    with server_process(installed_binary) as running_server:
+    work = tmp_path / "work"
+    with server_process(server_binary, work_directory=work) as running_server:
         server = running_server.http_server()
         wait_until_server_live(server)
-        installed_binary.unlink()
-        process_id = wait_for_value(lambda: controller_pid(running_server.process.pid))
-        command_line = psutil.Process(process_id).cmdline()
-        control_group_argument = next(
-            argument for argument in command_line if argument.startswith("arm=")
-        )
-        configuration_path = Path(control_group_argument.split("=", 1)[1])
-        configuration = configuration_path.read_bytes()
+        process_id = wait_for_value(running_server.controller_pid)
         robot = robot_url(server)
 
         async def exercise() -> None:
@@ -301,39 +312,14 @@ def test_server_reconnects_disabled_using_its_running_binary(
                 await wait_until_async(unavailable, timeout=10)
                 assert (
                     httpx2.post(
-                        f"{robot}/controller/reconnect",
-                        json={"supported": False},
+                        f"{robot}/controller/reconnect", json={"supported": True}
                     ).status_code
-                    == 400
+                    == 404
                 )
-                configuration_path.unlink()
-                try:
-                    assert (
-                        httpx2.post(
-                            f"{robot}/controller/reconnect",
-                            json={"supported": True},
-                        ).status_code
-                        == 200
-                    )
-
-                    async def startup_failed() -> bool:
-                        status = httpx2.get(f"{robot}/controller").json()
-                        return (
-                            status["phase"] == "unavailable"
-                            and "startup" in status["reason"]
-                        )
-
-                    await wait_until_async(startup_failed, timeout=15)
-                    assert running_server.process.poll() is None
-                finally:
-                    configuration_path.write_bytes(configuration)
-                assert (
-                    httpx2.post(
-                        f"{robot}/controller/reconnect",
-                        json={"supported": True},
-                    ).status_code
-                    == 200
-                )
+                assert running_server.controller is not None
+                running_server.controller.wait(timeout=10)
+                assert running_server.controller_pid() is None
+                running_server.start_controller(work)
 
                 async def online() -> bool:
                     return httpx2.get(f"{robot}/controller").json()["phase"] == "online"
@@ -358,13 +344,13 @@ def test_server_reconnects_disabled_using_its_running_binary(
 
 
 @pytest.mark.server
-def test_short_delay_recovers_but_a_stalled_controller_is_stopped(
+def test_short_delay_recovers_but_a_stalled_controller_is_fenced(
     server_binary: Path,
 ) -> None:
     with server_process(server_binary) as running_server:
         server = running_server.http_server()
         wait_until_server_live(server)
-        process_id = wait_for_value(lambda: controller_pid(running_server.process.pid))
+        process_id = wait_for_value(running_server.controller_pid)
 
         with httpx2.Client(base_url=robot_url(server)) as client:
             try:
@@ -379,20 +365,19 @@ def test_short_delay_recovers_but_a_stalled_controller_is_stopped(
                     return sampled_at is not None and int(sampled_at) > resumed_at
 
                 wait_until(fresh_state, timeout=5)
-                assert controller_pid(running_server.process.pid) == process_id
+                assert running_server.controller_pid() == process_id
                 assert client.get("/controller").json()["phase"] == "online"
 
                 os.kill(process_id, signal.SIGSTOP)
 
-                def controller_stopped() -> bool:
+                def controller_fenced() -> bool:
                     status = client.get("/controller").json()
                     return (
                         status["phase"] == "unavailable"
-                        and status["guard_released"]
-                        and controller_pid(running_server.process.pid) is None
+                        and running_server.controller_pid() == process_id
                     )
 
-                wait_until(controller_stopped, timeout=10)
+                wait_until(controller_fenced, timeout=10)
                 assert running_server.process.poll() is None
                 assert httpx2.get(f"{server}/health", timeout=3).status_code == 200
             finally:

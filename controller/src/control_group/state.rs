@@ -69,6 +69,7 @@ pub(super) enum CommandState {
 
 pub struct ControlGroupCore {
     pub(crate) highest_fencing_token: u64,
+    pub(crate) continuous_settings: Option<(crate::config::MotionLimits, f64)>,
     pub(crate) group_collision: Option<crate::self_collision::CollisionParticipant>,
     pub(super) limits: Limits,
     pub(super) publish: Box<dyn Fn(LoggedEvent) + Send>,
@@ -107,6 +108,7 @@ impl ControlGroupCore {
             highest_fencing_token: 0,
             motion_origin: Vec::with_capacity(limits.joint_bounds.lower().len()),
             motion_advanced: false,
+            continuous_settings: None,
             group_collision: None,
             limits,
             publish: Box::new(publish),
@@ -186,8 +188,32 @@ impl ControlGroupCore {
     }
 
     #[must_use]
+    pub(crate) fn has_gripper(&self) -> bool {
+        self.limits.gripper.is_some()
+    }
+
+    #[must_use]
     pub(crate) fn gripper_command_pending(&self) -> bool {
         self.gripper_command.is_some()
+    }
+
+    #[must_use]
+    pub(crate) fn pending_gripper_target_angle(&self) -> Option<f64> {
+        let command = self.gripper_command.as_ref()?;
+        if let Some(target) = command.pending_target {
+            return Some(target.angle.radians());
+        }
+        match self.records.get(command.command_id.as_str())?.command {
+            hebbian_contracts::RecordedCommand::Gripper {
+                target_angle_radians,
+                ..
+            } => Some(target_angle_radians),
+            hebbian_contracts::RecordedCommand::Move { .. }
+            | hebbian_contracts::RecordedCommand::PolicyReach { .. }
+            | hebbian_contracts::RecordedCommand::JointStream { .. }
+            | hebbian_contracts::RecordedCommand::PoseStream { .. }
+            | hebbian_contracts::RecordedCommand::Control { .. } => None,
+        }
     }
 
     pub(crate) fn grouped_move_pending(&self) -> bool {

@@ -13,3 +13,7 @@ archive=$(python3 scripts/package-standalone.py "$scratch"/repaired/*.whl "$PLAT
 mkdir "$scratch/unpacked"
 tar -xzf "$archive" -C "$scratch/unpacked"
 "$scratch/unpacked/bin/rua" version --json | jq -e --arg commit "$RUA_BUILD_COMMIT" '.commit == $commit'
+"$scratch/unpacked/bin/rua" controller start --help
+"$scratch/unpacked/bin/rua" camera devices --help
+"$scratch/unpacked/bin/rua" camera publish --help
+"$scratch/unpacked/bin/rua" camera livekit --help

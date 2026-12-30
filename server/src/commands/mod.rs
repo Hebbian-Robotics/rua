@@ -20,6 +20,44 @@ pub(crate) struct Arguments {
     pub(crate) command: Command,
 }
 
+#[derive(Parser)]
+#[command(name = "rua", version)]
+pub(crate) struct ControllerCli {
+    #[command(subcommand)]
+    pub(crate) command: ControllerCommand,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum ControllerCommand {
+    /// Run the motor controller and attach it to a RUA server.
+    Controller(ControllerArguments),
+    /// Supervise the motor loop separately from a replaceable controller.
+    MotorRuntime {
+        /// Private directory shared with one controller (owned by the service user, mode 0700).
+        #[arg(long, required_unless_present = "protocol")]
+        directory: Option<PathBuf>,
+        /// Open the configured hardware backends. Without this flag only stand-ins are accepted.
+        #[arg(long, conflicts_with = "protocol")]
+        hardware: bool,
+        /// Serve HTTP liveness and readiness probes on this address.
+        #[arg(long, requires = "directory", conflicts_with = "managed_child")]
+        health_address: Option<std::net::SocketAddr>,
+        /// Print the local protocol version and exit without opening devices.
+        #[arg(long, conflicts_with = "directory")]
+        protocol: bool,
+        #[arg(long, hide = true, requires = "directory")]
+        managed_child: bool,
+    },
+    /// Internal watchdog for an enabled control group. The controller sends heartbeats on stdin.
+    #[command(hide = true)]
+    Guard {
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long)]
+        controller_pid: u32,
+    },
+}
+
 #[derive(Subcommand)]
 pub(crate) enum Command {
     /// Run a trusted native adapter package with its own robot profiles.
@@ -63,32 +101,15 @@ pub(crate) enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         arguments: Vec<OsString>,
     },
-    /// Run the RUA server and start its local controllers.
+    /// Run the RUA server and listen for independently started controllers.
     Serve {
         #[command(flatten)]
         arguments: Box<serve::ServeArguments>,
         #[command(flatten)]
         web: WebArguments,
     },
-    /// Run the motor controller and attach it to a RUA server.
-    Controller(ControllerArguments),
-    /// Supervise the motor loop separately from a replaceable controller.
-    MotorRuntime {
-        /// Private directory shared with one controller (owned by the service user, mode 0700).
-        #[arg(long, required_unless_present = "protocol")]
-        directory: Option<PathBuf>,
-        /// Open the configured hardware backends. Without this flag only stand-ins are accepted.
-        #[arg(long, conflicts_with = "protocol")]
-        hardware: bool,
-        /// Serve HTTP liveness and readiness probes on this address.
-        #[arg(long, requires = "directory", conflicts_with = "managed_child")]
-        health_address: Option<std::net::SocketAddr>,
-        /// Print the local protocol version and exit without opening devices.
-        #[arg(long, conflicts_with = "directory")]
-        protocol: bool,
-        #[arg(long, hide = true, requires = "directory")]
-        managed_child: bool,
-    },
+    #[command(flatten)]
+    Control(ControllerCommand),
     /// Write one remote controller credential to a pipe on the trusted host.
     ControllerCredential { controller: String },
     /// Issue a one-time code for a remote controller group.
@@ -144,14 +165,6 @@ pub(crate) enum Command {
     ReplayPolicy {
         #[arg(long)]
         trace: PathBuf,
-    },
-    /// Internal watchdog for an enabled control group. The controller sends heartbeats on stdin.
-    #[command(hide = true)]
-    Guard {
-        #[arg(long)]
-        config: PathBuf,
-        #[arg(long)]
-        controller_pid: u32,
     },
     /// Write a server or adapter schema to stdout.
     #[command(hide = true)]
@@ -272,7 +285,7 @@ fn parse_control_group(text: &str) -> Result<(String, PathBuf), String> {
 #[derive(clap::Args)]
 pub(crate) struct ControllerArguments {
     /// Use the independently supervised motor runtime in this private directory.
-    #[arg(long, conflicts_with_all = ["control_groups", "server_pid", "instance", "socket_directory", "hardware", "managed_child", "plant_lag_seconds"])]
+    #[arg(long, conflicts_with_all = ["control_groups", "socket_directory", "hardware", "managed_child", "plant_lag_seconds"])]
     pub(crate) motor_runtime: Option<PathBuf>,
     /// Serve HTTP liveness and readiness probes for the split network worker.
     #[arg(long, requires = "motor_runtime")]
@@ -283,17 +296,13 @@ pub(crate) struct ControllerArguments {
     #[arg(long)]
     pub(crate) server_endpoint: Option<String>,
     /// Redeem a one-time pairing code and remember this controller group.
-    #[arg(long, requires = "server_endpoint", conflicts_with_all = ["control_groups", "server_pid", "instance"])]
+    #[arg(long, requires = "server_endpoint", conflicts_with_all = ["control_groups"])]
     pub(crate) pair: bool,
-    /// Read or save the controller connection at this path.
+    /// Use the private connection file printed by serve or saved by --pair.
     #[arg(long)]
     pub(crate) connection_file: Option<PathBuf>,
-    #[arg(long, hide = true, requires = "connection_file", conflicts_with_all = ["control_groups", "pair", "server_endpoint", "server_pid", "instance"])]
+    #[arg(long, hide = true, requires = "connection_file", conflicts_with_all = ["control_groups", "pair", "server_endpoint"])]
     pub(crate) managed_child: bool,
-    #[arg(long)]
-    pub(crate) server_pid: Option<u32>,
-    #[arg(long)]
-    pub(crate) instance: Option<uuid::Uuid>,
     #[arg(long)]
     pub(crate) socket_directory: Option<PathBuf>,
     #[arg(long, default_value_t = crate::controller_setup::DEFAULT_STAND_IN_LAG_SECONDS)]

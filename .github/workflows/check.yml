@@ -11,10 +11,11 @@ on:
 permissions:
   contents: read
 
-# WHY: Check builds exercise the same Python extension without release LTO.
+# Check exercises the extension in source and wheel installs. Publish builds optimized wheels.
 env:
   CARGO_PROFILE_PYTHON_EXTENSION_LTO: 'off'
   CARGO_PROFILE_PYTHON_EXTENSION_CODEGEN_UNITS: '16'
+  CARGO_PROFILE_PYTHON_EXTENSION_OPT_LEVEL: '0'
   RUA_REUSE_CHECK_INPUTS: 'true'
   HOMEBREW_NO_INSTALL_CLEANUP: '1'
 
@@ -113,8 +114,6 @@ jobs:
       - nscloud-ubuntu-24.04-amd64-4x16-with-cache
       - nscloud-cache-tag-rua-check-python-3.14
       - nscloud-cache-allow-commit-from-main
-    env:
-      CARGO_PROFILE_PYTHON_EXTENSION_OPT_LEVEL: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -313,8 +312,6 @@ jobs:
       - nscloud-cache-size-50gb
       - nscloud-cache-allow-commit-from-main
     timeout-minutes: 60
-    env:
-      CARGO_PROFILE_PYTHON_EXTENSION_OPT_LEVEL: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -410,9 +407,10 @@ jobs:
           echo "RUA_WHEEL_TEST_SERVER=$PWD/target/debug/hebbian-rua-server" >> "$GITHUB_ENV"
       - name: Build and check the installed wheel
         shell: bash
-        env:
+        env: &cli-wheel-profile
           CARGO_PROFILE_RELEASE_LTO: 'off'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: '0'
         run: |
           wheel="$(uv run --no-sync rua-dev package rua | tail -n 1)"
           dependency_lock="$RUNNER_TEMP/pylock.rua-wheel.toml"
@@ -436,7 +434,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/setup-check-server
+        if: matrix.component == 'cli'
+        with:
+          install-python-dev-dependencies: 'false'
+          install-python-sdk: 'false'
       - uses: ./.github/actions/setup-check-rust-python
+        if: matrix.component == 'sdk'
         with:
           install-python-dev-dependencies: 'false'
           install-python-sdk: 'false'
@@ -452,11 +456,8 @@ jobs:
           tar -xzf "$archive" -C "$directory" maturin
           echo "RUA_MATURIN=$directory/maturin" >> "$GITHUB_ENV"
       - name: Build the component wheel
-        env:
-          COMPONENT: ${{ matrix.component }}
-          CARGO_PROFILE_RELEASE_LTO: 'off'
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-        run: uv run --no-sync rua-dev package component "$COMPONENT" "$RUNNER_TEMP/component-wheel"
+        env: *cli-wheel-profile
+        run: uv run --no-sync rua-dev package component "${{ matrix.component }}" "$RUNNER_TEMP/component-wheel"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rua-arm64-wheel-${{ matrix.component }}
@@ -493,8 +494,31 @@ jobs:
             --format pylock.toml -o "$dependency_lock"
           UV_OFFLINE=1 uv run --no-sync rua-dev package check "$wheel" --dependency-lock "$dependency_lock"
 
+  macos-standalone:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.wheel == 'true'
+    runs-on:
+      - nscloud-macos-sequoia-arm64-6x14-with-cache
+      - nscloud-cache-tag-rua-artifacts-cli-macos-arm64
+      - nscloud-cache-allow-commit-from-main
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-check-server
+        with:
+          install-python-dev-dependencies: 'false'
+          install-python-sdk: 'false'
+      - name: Build and smoke-test the Apple Silicon archive
+        env:
+          PLATFORM: macos-arm64
+          RUA_BUILD_COMMIT: ${{ github.sha }}
+          MACOSX_DEPLOYMENT_TARGET: '14.0'
+        run: bash scripts/build-standalone-cli.sh "$RUNNER_TEMP/standalone" "$RUNNER_TEMP/cli-wheel"
+
   integration:
-    needs: [changes, architecture, windows-client, server-integration, installed-wheel, arm64-installed-wheel, contracts, release-workflow]
+    needs: [changes, architecture, windows-client, server-integration, installed-wheel, arm64-installed-wheel, macos-standalone, contracts, release-workflow]
     if: >-
       always() && (needs.changes.result != 'success' ||
       needs.changes.outputs.rust == 'true' || needs.changes.outputs.windows_client == 'true' ||
@@ -517,6 +541,8 @@ jobs:
           SERVER_RESULT: ${{ needs.server-integration.result }}
           WHEEL_RESULT: ${{ needs.installed-wheel.result }}
           ARM64_WHEEL_RESULT: ${{ needs.arm64-installed-wheel.result }}
+          MACOS_STANDALONE_REQUIRED: ${{ github.event_name == 'pull_request' && needs.changes.outputs.wheel == 'true' }}
+          MACOS_STANDALONE_RESULT: ${{ needs.macos-standalone.result }}
           CONTRACT_RESULT: ${{ needs.contracts.result }}
           RELEASE_WORKFLOW_RESULT: ${{ needs.release-workflow.result }}
         run: |
@@ -525,5 +551,6 @@ jobs:
           [[ "$WINDOWS_CLIENT_REQUIRED" == false || "$WINDOWS_CLIENT_RESULT" == success ]]
           [[ "$SERVER_REQUIRED" == false || "$SERVER_RESULT" == success ]]
           [[ "$WHEEL_REQUIRED" == false || ( "$WHEEL_RESULT" == success && "$ARM64_WHEEL_RESULT" == success ) ]]
+          [[ "$MACOS_STANDALONE_REQUIRED" == false || "$MACOS_STANDALONE_RESULT" == success ]]
           [[ "$CONTRACT_REQUIRED" == false || "$CONTRACT_RESULT" == success ]]
           [[ "$RELEASE_WORKFLOW_REQUIRED" == false || "$RELEASE_WORKFLOW_RESULT" == success ]]

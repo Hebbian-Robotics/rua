@@ -312,7 +312,18 @@ try {
       (joint, index) => Math.abs(joint - (homeJoints[index] ?? 0)) < 0.02,
     ),
   );
-  const rehomedOpening = (await connection.state()).control_groups.find(
+  // WHY: Job completion returns over HTTP independently of the 100 ms state stream.
+  const rehomedState = await connection.waitForState((state) => {
+    const arm = state.control_groups.find(
+      (controlGroup) => controlGroup.control_group === "arm",
+    );
+    return (
+      arm !== undefined &&
+      arm.active_command?.command_id !== homeRecord.command_id &&
+      arm.last_command?.command_id === homeRecord.command_id
+    );
+  });
+  const rehomedOpening = rehomedState.control_groups.find(
     (controlGroup) => controlGroup.control_group === "arm",
   )?.gripper_opening;
   assert.ok(rehomedOpening != null);

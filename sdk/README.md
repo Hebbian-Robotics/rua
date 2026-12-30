@@ -11,7 +11,9 @@ For a server with several robots, [discover the robots in your workspace](../doc
 before connecting to a controller.
 
 Library users can disable the default `cli` feature to avoid the CLI dependencies.
-To install the command separately, see the [CLI guide](../cli/README.md#install-and-run-the-cli).
+Install the CLI with `cargo install hebbian-rua --locked`. On supported
+Linux and macOS hosts, the [controller and camera tools](../cli/README.md#controller-and-camera-support-with-cargo)
+download on first use. Self-hosting requires a separate server.
 
 For a local source checkout, add the SDK as a path dependency with
 `cargo add --path /path/to/rua/sdk`.
