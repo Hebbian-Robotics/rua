@@ -652,7 +652,11 @@ async def run_openai_chat(
                 history.append(observation.message)
                 revisions = observation.revisions
             with agent_span(robot.tracer, "model turn", {"hebbian.turn": turn_number}):
-                sent = without_older_images(history)
+                # WHY: Keep the trimmed history, so superseded frames are released
+                # instead of only being left out of the request. Record a copy, so
+                # later replies cannot change an earlier request.
+                history = without_older_images(history)
+                sent = list(history)
                 completion = await client.chat.completions.create(
                     model=model, messages=sent, tools=tools
                 )

@@ -129,7 +129,7 @@ export class OpenAIChatConversation implements ModelConversation {
   private readonly client: OpenAI;
   private readonly settings: ConversationSettings;
   private readonly tools: ChatCompletionFunctionTool[];
-  private readonly messages: ChatCompletionMessageParam[];
+  private messages: ChatCompletionMessageParam[];
 
   constructor(settings: ConversationSettings, client?: OpenAI) {
     if (settings.reasoningEffort === "persistent")
@@ -151,9 +151,13 @@ export class OpenAIChatConversation implements ModelConversation {
   }
 
   async nextTurn(signal?: AbortSignal): Promise<ModelTurn | ModelRefusal> {
+    // WHY: Keep the trimmed history, so superseded frames are released instead
+    // of only being left out of the request.
+    this.messages = withoutOlderImages(this.messages);
     const request: ChatCompletionCreateParamsNonStreaming = {
       model: this.settings.model,
-      messages: withoutOlderImages(this.messages),
+      // INVARIANT: A copy, so later replies cannot change a recorded request.
+      messages: [...this.messages],
       ...(this.tools.length > 0 ? { tools: this.tools } : {}),
     };
     const completion = await this.client.chat.completions.create(request, {
