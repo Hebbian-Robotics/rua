@@ -40,6 +40,13 @@ curl -fsSL https://raw.githubusercontent.com/Hebbian-Robotics/rua/main/scripts/i
 
 The installer verifies the archive and puts `rua` in `~/.local/bin` by default.
 
+The installer and the `hebbian-rua` Python wheel include the controller and
+camera publisher. On a robot host, use `rua controller start` with an
+[existing assignment](../docs/controller.md#enrolling-a-remote-so-101).
+On a camera host, use `rua camera devices` and
+[`rua camera publish`](../docs/cameras.md#publish-a-camera-from-another-computer).
+Neither host needs a local server.
+
 Run `rua update --check` to check for updates or
 `rua update` to update immediately. Set `HEBBIAN_NO_UPDATE_CHECK=1` to
 skip automatic checks.
@@ -60,7 +67,7 @@ Add the extracted folder to your Windows PATH to run `rua` from any directory.
 ### Other installation methods
 
 The [Python wheel](../hebbian_rua/client/README.md#install) bundles the `rua`
-command. Choose the command that fits how you want to use it.
+command. The native Windows ZIP provides the client alone.
 
 | What you want to do | Command |
 | --- | --- |
@@ -71,10 +78,32 @@ command. Choose the command that fits how you want to use it.
 | Build and install the CLI from a RUA checkout | `cargo install --locked --path sdk` |
 | Run the CLI directly from a RUA checkout | `cargo run --locked -p hebbian-rua --bin rua -- --help` |
 
+### Controller and camera support with Cargo
+
+On Linux amd64, Linux ARM64 and Apple Silicon macOS, `cargo install hebbian-rua --locked`
+installs `rua`. The first local controller or camera command downloads the
+matching release archive from GitHub, checks its SHA-256 digest and caches the
+tools under `$XDG_CACHE_HOME/rua/companions` (default `~/.cache/rua/companions`).
+This uses `sh`, `curl`, `tar` and `sha256sum` or `shasum`.
+
+Run `rua controller start --help` once while online to prepare both tools
+for offline use. Each CLI version has its own cache. Regular cloud commands
+need no companion download. For an unreleased checkout, build the local
+binaries alongside `rua` after installing the
+[media prerequisites](../docs/install-from-source.md#build-the-media-companion).
+
+```sh
+cargo build --locked -p hebbian-rua -p hebbian-rua-server -p rua-media \
+  --bin rua --bin hebbian-rua-controller --bin hebbian-rua-camera
+target/debug/rua controller start --help
+```
+
 ### Run against a local server
 
-Build the [server and controller from source](../docs/install-from-source.md)
-to host your own robot. On Windows, use [WSL2](../docs/windows-wsl.md) to run the server.
+For self-hosting, [build the server separately](../docs/install-from-source.md).
+On Linux and macOS, `rua server start` runs `hebbian-rua-server serve` with
+the supplied options. Put the server on `PATH` or set `HEBBIAN_RUA_SERVER`
+to its absolute path. On Windows, use [WSL2](../docs/windows-wsl.md) to run the server.
 
 ```sh
 rua --help

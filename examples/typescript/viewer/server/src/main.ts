@@ -112,7 +112,6 @@ app.route("/api/manual", manualSessions(serverUrl, bearerToken));
 app.get("/", (context) => context.redirect("/viewer/"));
 app.get("/viewer", (context) => context.redirect("/viewer/"));
 app.get("/api/controller", forwardServerApi);
-app.post("/api/controller/reconnect", forwardServerApi);
 app.get("/api/media/status", forwardServerApi);
 app.get("/api/media/local-cameras", forwardServerApi);
 app.get("/api/cameras/:name", forwardServerApi);

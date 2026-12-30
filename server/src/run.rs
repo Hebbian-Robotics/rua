@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use crate::controller_connection::PlantSelection;
 use anyhow::{Context, ensure};
 use hebbian_contracts::{ConfigurationRevision, GroupConfiguration};
 use hebbian_rua_controller::control_link::Link;
@@ -11,7 +12,6 @@ use hebbian_rua_controller::motion_authority::MotionAuthority;
 use hebbian_rua_core::runtime::{AssignmentCheck, JobRuntime};
 use hebbian_rua_core::server_api::{self, HttpListener, HttpScope};
 use hebbian_rua_server::controller_grpc::ControllerActivation;
-use hebbian_rua_server::controller_process::{ControllerLaunch, PlantSelection};
 use hebbian_rua_server::controller_supervisor;
 use hebbian_rua_server::run_telemetry::{self, LiveRunStore};
 use hebbian_rua_server::web::{self, WebSettings};
@@ -45,47 +45,11 @@ fn shutdown_flag() -> anyhow::Result<Arc<AtomicBool>> {
 
 #[derive(Clone)]
 pub(crate) enum ControllerDeployment {
-    Local(PlantSelection),
+    Local {
+        path: PathBuf,
+        plant: PlantSelection,
+    },
     Remote(Box<controller_supervisor::RemoteControllerListener>),
-}
-
-impl ControllerDeployment {
-    fn start(
-        self,
-        group: Arc<str>,
-        control_groups: Vec<(String, PathBuf)>,
-        session: hebbian_rua_controller::controller_bridge::ServerSession,
-        links: BTreeMap<String, Arc<Link>>,
-        motion_authority: Arc<MotionAuthority>,
-        shutdown: Arc<AtomicBool>,
-    ) -> anyhow::Result<(
-        controller_supervisor::ControllerSupervisor,
-        controller_supervisor::ControllerWorker,
-    )> {
-        match self {
-            Self::Local(plant) => Ok(controller_supervisor::start(
-                group,
-                ControllerLaunch {
-                    executable: hebbian_rua_controller::running_executable_for_child()?,
-                    control_groups,
-                    plant,
-                },
-                session,
-                links,
-                motion_authority,
-                shutdown,
-            )),
-            Self::Remote(configuration) => controller_supervisor::start_remote(
-                group,
-                *configuration,
-                control_groups,
-                session,
-                links,
-                motion_authority,
-                shutdown,
-            ),
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -99,12 +63,15 @@ impl ControllerGroup {
     pub(crate) fn runs_simulator(&self) -> bool {
         matches!(
             self.deployment,
-            ControllerDeployment::Local(PlantSelection::Simulator { .. })
+            ControllerDeployment::Local {
+                plant: PlantSelection::Simulator { .. },
+                ..
+            }
         )
     }
 }
 
-fn start_controller_groups(
+fn start_controller_listeners(
     groups: Vec<ControllerGroup>,
     archive: Option<&recordings::RecordingArchive>,
     shutdown: &Arc<AtomicBool>,
@@ -126,7 +93,6 @@ fn start_controller_groups(
         let mut handoffs = BTreeMap::new();
         let mut assignments = Vec::new();
         if let ControllerDeployment::Remote(configuration) = &mut group.deployment {
-            configuration.activation = activation.cloned();
             configuration.trace_archive = archive.map(recordings::RecordingArchive::traces);
             configuration.trace_directories = group
                 .control_groups
@@ -145,10 +111,14 @@ fn start_controller_groups(
         for control_group in group.control_groups {
             let control_group_name = control_group.name.as_str().to_owned();
             let plant_access = match &group.deployment {
-                ControllerDeployment::Local(
-                    PlantSelection::NoPhysicsStandIn { .. } | PlantSelection::Simulator { .. },
-                ) => hebbian_contracts::PlantAccess::Commandable,
-                ControllerDeployment::Local(PlantSelection::ConfiguredHardware)
+                ControllerDeployment::Local {
+                    plant: PlantSelection::NoPhysicsStandIn | PlantSelection::Simulator { .. },
+                    ..
+                } => hebbian_contracts::PlantAccess::Commandable,
+                ControllerDeployment::Local {
+                    plant: PlantSelection::ConfiguredHardware,
+                    ..
+                }
                 | ControllerDeployment::Remote(_) => {
                     crate::controller_backend::plant_access(&control_group.config)
                 }
@@ -166,17 +136,22 @@ fn start_controller_groups(
             assignments.push((control_group_name, control_group.config_path));
         }
         let session = hebbian_rua_controller::controller_bridge::ServerSession::new(handoffs);
-        let (supervisor, thread) = group
-            .deployment
-            .start(
-                name,
-                assignments,
-                session,
-                links,
-                Arc::clone(&motion_authority),
-                Arc::clone(shutdown),
-            )
-            .with_context(|| format!("Controller group {}", group.name))?;
+        let listener = controller_supervisor::bind_controller_listener(
+            group.deployment,
+            activation.cloned(),
+            assignments,
+            links.keys().cloned().collect(),
+        )
+        .with_context(|| format!("Bind controller group {}", group.name))?;
+        let (supervisor, thread) = controller_supervisor::listen(
+            name,
+            listener,
+            session,
+            links,
+            Arc::clone(&motion_authority),
+            Arc::clone(shutdown),
+        )
+        .with_context(|| format!("Controller group {}", group.name))?;
         running.supervisors.insert(group.name, supervisor);
         running.threads.push(thread);
     }
@@ -192,11 +167,11 @@ struct ControllerGroups {
 }
 
 impl ControllerGroups {
-    fn join(&mut self, replacing_until_shutdown: Option<&AtomicBool>) -> anyhow::Result<()> {
+    fn join(&mut self) -> anyhow::Result<()> {
         self.shutdown.store(true, Ordering::Release);
         let mut result = Ok(());
         for thread in self.threads.drain(..) {
-            result = result.and(thread.join(replacing_until_shutdown));
+            result = result.and(thread.join());
         }
         result
     }
@@ -204,7 +179,7 @@ impl ControllerGroups {
 
 impl Drop for ControllerGroups {
     fn drop(&mut self) {
-        if let Err(error) = self.join(None) {
+        if let Err(error) = self.join() {
             tracing::error!(%error, "Controller shutdown failed");
         }
         for link in std::mem::take(&mut self.links).into_values() {
@@ -227,8 +202,8 @@ pub(crate) struct ApiDeployment {
     pub media: crate::media::MediaPlan,
 }
 
-// WHY: Controllers come from the configuration store, so the server starts and
-// retires them while it runs. A managed and an unmanaged server differ only in
+// WHY: The server opens and retires listeners as controller records change.
+// A managed and an unmanaged server differ only in
 // where the records are and whether operators may edit them.
 pub(crate) trait ControllerSource: Send + Sync {
     fn fleet(&self) -> anyhow::Result<hebbian_contracts::ControllerFleet>;
@@ -422,8 +397,8 @@ struct RunningApi {
     controllers: ControllerGroups,
     web: WebSettings,
     media: crate::media::MediaPlan,
-    // INVARIANT: The controller can reread its launch files on restart. Drop
-    // them only after the supervisors and their children have shut down.
+    // INVARIANT: Keep the shared configuration files available until the
+    // listener stops publishing this assignment.
     _activation_directory: Option<Arc<tempfile::TempDir>>,
 }
 
@@ -450,7 +425,7 @@ impl RunningApi {
             trace_directories: server_api::trace_directories(
                 trace_directories.iter().map(PathBuf::as_path),
             ),
-            controllers: start_controller_groups(
+            controllers: start_controller_listeners(
                 vec![deployment.group],
                 deployment.web.recording_archive.as_ref(),
                 &Arc::new(AtomicBool::new(false)),

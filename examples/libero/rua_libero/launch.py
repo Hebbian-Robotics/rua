@@ -121,18 +121,35 @@ def private_server(run: Path, mode: Mode, executable: Path) -> Generator[str]:
             server_settings["RUA_OBSERVATION_SOCKET_PANDA"] = str(endpoint)
         with launch(run, "server", command, server_settings) as server:
             deadline = time.monotonic() + 40
-            while True:
-                if (
-                    server.poll() is not None
-                    or driver.poll() is not None
-                    or time.monotonic() > deadline
-                ):
-                    raise RuntimeError(f"Check server.log and adapter.log under {run}")
-                address = re.search(
-                    r"HTTP on (http://127\.0\.0\.1:\d+)",
-                    (run / "server.log").read_text(),
-                )
-                if address and (run / "physics.jsonl").stat().st_size:
-                    yield address.group(1)
-                    return
+            connection = run / "work/controllers/main/controller.connection"
+            while not connection.exists():
+                if server.poll() is not None or time.monotonic() > deadline:
+                    raise RuntimeError(f"Check server.log under {run}")
                 time.sleep(0.1)
+            controller_command = [
+                str(executable),
+                "controller",
+                "--connection-file",
+                str(connection),
+            ]
+            with launch(
+                run, "controller", controller_command, server_settings
+            ) as controller:
+                while True:
+                    if (
+                        server.poll() is not None
+                        or controller.poll() is not None
+                        or driver.poll() is not None
+                        or time.monotonic() > deadline
+                    ):
+                        raise RuntimeError(
+                            f"Check server.log, controller.log and adapter.log under {run}"
+                        )
+                    address = re.search(
+                        r"HTTP on (http://127\.0\.0\.1:\d+)",
+                        (run / "server.log").read_text(),
+                    )
+                    if address and (run / "physics.jsonl").stat().st_size:
+                        yield address.group(1)
+                        return
+                    time.sleep(0.1)

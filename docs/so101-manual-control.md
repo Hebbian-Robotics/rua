@@ -217,15 +217,11 @@ arm's power and USB connection and inspect the reported fault.
 
 If the motor controller stops responding or exits, the server and viewer stay
 available. A separate guard can take over the serial connection and supervise the
-arm's hold before releasing it. The viewer reports the controller and guard
-status; torque is unknown until the motors answer again. Support every affected
-arm before selecting **I have supported all affected arms** and **Reconnect arm**. The
-server waits for the guard to release the connection, then checks fresh motor
-feedback, faults and torque. The arm returns disabled; select **Connect & Enable**
-separately when it is safe to do so.
-
-If reconnect fails, inspect the displayed reason and guard report. Check the USB
-connection and power; with the arm supported, power cycle it if needed and retry.
+arm's hold before releasing it. The viewer shows the connection status. Motor torque
+is unknown until the motors answer again. Support every affected arm, inspect
+the controller and guard logs on the robot host and check power and USB.
+Wait for guard release before [restarting the controller](controller.md#start-a-controller-on-the-server-host).
+Verify fresh feedback, faults and torque before resuming.
 Inspect the original fault before enabling and submitting another job.
 For a server or profile change, support and disable the arm before restarting
 the server as described in [server operation](reference.md#rua-server).

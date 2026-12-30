@@ -13,6 +13,10 @@ autobins = false
 name = "hebbian-rua-media"
 path = "src/main.rs"
 
+[[bin]]
+name = "hebbian-rua-camera"
+path = "src/camera_main.rs"
+
 [dependencies]
 tracing.workspace = true
 tracing-subscriber.workspace = true

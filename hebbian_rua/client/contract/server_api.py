@@ -819,20 +819,8 @@ class ControllerStatus5(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    guard_released: StrictBool
     phase: Literal["unavailable"] = "unavailable"
     reason: str
-    reports: list[str]
-
-
-class ControllerStatus6(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    phase: Literal["waiting_for_guard"] = "waiting_for_guard"
-    reason: str
-    reports: list[str]
 
 
 class CreateAccountTokenRequest(BaseModel):
@@ -1707,14 +1695,6 @@ class ProvisionedControlGroup2(BaseModel):
         ),
     ] = None
     source: Literal["profile"] = "profile"
-
-
-class ReconnectRequest(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    supported: StrictBool
 
 
 class RecordedMove(BaseModel):
@@ -3746,7 +3726,6 @@ class ConfigurationStatus(BaseModel):
         | ControllerStatus3
         | ControllerStatus4
         | ControllerStatus5
-        | ControllerStatus6
     )
     desired: ConfigurationRevision
     feedback_age_ms: dict[str, FeedbackAgeMsAdditionalProperty]

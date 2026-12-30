@@ -14,17 +14,48 @@ mod profile_setup;
 mod tls;
 
 use super::controller_records;
+use hebbian_contracts::ControlGroupMode;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use hebbian_contracts::{Command as ControlGroupCommand, ControlGroupMode, Event};
-use hebbian_rua_controller::controller_transport::ControllerConnection;
-use hebbian_rua_controller::controller_transport::{
-    ControllerAnswer, ControllerEvent, ControllerMessage, ControllerRequest, ControllerRequestId,
-};
-use hebbian_rua_server::controller_process::{ControllerLaunch, ControllerProcess, PlantSelection};
+fn local_controller(directory: &Path, name: &str) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"));
+    command
+        .arg("controller")
+        .arg("--connection-file")
+        .arg(
+            directory
+                .join("work/controllers")
+                .join(name)
+                .join("controller.connection"),
+        )
+        .kill_on_drop(true);
+    command
+}
+
+// WHY: The test harness acts as an external service manager for configuration replacements.
+pub(super) fn run_controller_service(directory: &Path, name: &str) {
+    let connection = directory
+        .join("work/controllers")
+        .join(name)
+        .join("controller.connection");
+    let mut command = local_controller(directory, name);
+    tokio::spawn(async move {
+        loop {
+            while !connection.exists() {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+            let status = command.status().await.unwrap();
+            if status.code()
+                != Some(hebbian_rua_server::controller_process::ENROLLED_CONTROLLER_RETRY)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+}
 
 fn remote_credential(controller: &str) -> anyhow::Result<String> {
     let output = Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"))
@@ -40,17 +71,6 @@ fn remote_credential(controller: &str) -> anyhow::Result<String> {
         String::from_utf8_lossy(&output.stderr)
     );
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
-}
-
-struct ControllerChild(ControllerProcess);
-
-impl Drop for ControllerChild {
-    fn drop(&mut self) {
-        if self.0.try_wait().ok().flatten().is_none() {
-            let pid = nix::unistd::Pid::from_raw(i32::try_from(self.0.process_id()).unwrap());
-            let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
-        }
-    }
 }
 
 fn write_simulated_config(root: &Path, directory: &Path) -> PathBuf {
@@ -295,6 +315,7 @@ async fn shared_workspaces_use_verified_membership_and_hide_the_arm_runtime() ->
         .spawn()?;
     let mut output = BufReader::new(server.stderr.take().unwrap()).lines();
     let root = tls::wait_for_http_address(&mut output).await?;
+    run_controller_service(directory.path(), "main");
     let client = reqwest::Client::builder()
         .default_headers(reqwest::header::HeaderMap::from_iter([(
             reqwest::header::HeaderName::from_static("x-rua-client-ip"),
@@ -637,176 +658,53 @@ fn check_setup_projects_the_assignment_without_launch_files_or_credentials() -> 
     Ok(())
 }
 
-#[test]
-#[allow(clippy::too_many_lines)]
-fn simulated_controller_runs_in_a_child_and_exits_when_server_disconnects() {
-    let executable = env!("CARGO_BIN_EXE_hebbian-rua-server");
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let temporary = tempfile::tempdir().unwrap();
-    let config_path = write_simulated_config(root, temporary.path());
-    let child = ControllerProcess::start(&ControllerLaunch {
-        executable: executable.into(),
-        control_groups: vec![("arm".into(), config_path)],
-        plant: PlantSelection::NoPhysicsStandIn { lag_seconds: 0.05 },
-    })
-    .unwrap();
-    let mut child = ControllerChild(child);
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let socket = loop {
-        match child.0.try_accept() {
-            Ok(Some(socket)) => break socket,
-            Ok(None) => {
-                assert!(
-                    child.0.try_wait().unwrap().is_none(),
-                    "controller exited before connecting"
-                );
-                assert!(Instant::now() < deadline, "controller did not connect");
-                thread::sleep(Duration::from_millis(10));
-            }
-            Err(error) => panic!("accept controller: {error:#}"),
-        }
-    };
-    let mut server = socket;
-    let instance = child.0.instance();
-    let timed_connection = server.duplicate().unwrap();
-    let (finished, watch_test) = std::sync::mpsc::channel::<()>();
-    let watchdog = thread::spawn(move || {
-        if watch_test.recv_timeout(Duration::from_secs(5)).is_err() {
-            let _ = timed_connection.close();
-        }
-    });
-    assert!(matches!(
-        server.receive_message(instance).unwrap(),
-        ControllerMessage::Ready(None)
-    ));
-    loop {
-        if matches!(server.receive_message(instance).unwrap(), ControllerMessage::Event(ControllerEvent { event, .. }) if matches!(*event, Event::State(ref sample) if sample.mode == ControlGroupMode::Disabled))
-        {
-            break;
-        }
-        assert!(Instant::now() < deadline, "no disabled feedback");
-    }
-    server
-        .send_message(
-            instance,
-            &ControllerMessage::Request {
-                request_id: ControllerRequestId(0),
-                control_group: "arm".into(),
-                request: ControllerRequest::Submit {
-                    command: Box::new(ControlGroupCommand::Enable),
-                    fencing_token: 0,
-                    trace_context: None,
-                },
-            },
-        )
-        .unwrap();
-    let mut accepted = false;
-    let mut enabled = false;
-    while !accepted || !enabled {
-        match server.receive_message(instance).unwrap() {
-            ControllerMessage::Answer {
-                request_id: ControllerRequestId(0),
-                answer: ControllerAnswer::Submitted(_),
-            } => accepted = true,
-            ControllerMessage::Event(ControllerEvent { event, .. }) if matches!(*event, Event::State(ref sample) if sample.mode == ControlGroupMode::Holding) =>
-            {
-                enabled = true;
-            }
-            ControllerMessage::Ready(_)
-            | ControllerMessage::Activated(_)
-            | ControllerMessage::Shutdown
-            | ControllerMessage::Request { .. }
-            | ControllerMessage::Answer { .. }
-            | ControllerMessage::Event(_) => {}
-        }
-        assert!(Instant::now() < deadline, "controller did not enable");
-    }
-    server.close().unwrap();
-    let _ = finished.send(());
-    watchdog.join().unwrap();
-    loop {
-        if let Some(status) = child.0.try_wait().unwrap() {
-            assert!(!status.success());
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "controller survived its server connection"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
-    while !child.0.report_pipe_closed() {
-        assert!(
-            Instant::now() < deadline,
-            "controller report pipe stayed open"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
-}
-
 #[tokio::test]
-async fn controller_exits_when_server_dies_during_the_simulator_handshake()
--> Result<(), Box<dyn std::error::Error>> {
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-
-    let executable = env!("CARGO_BIN_EXE_hebbian-rua-server");
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+async fn local_server_waits_for_an_independent_controller() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let temporary = tempfile::tempdir()?;
-    let config_path = write_simulated_config(root, temporary.path());
-    let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(&config_path)?)?;
-    config["sim_plant"] = serde_json::json!({
-        "connect_timeout_seconds": 60,
-        "reply_timeout_seconds": 60,
-    });
-    std::fs::write(&config_path, serde_json::to_vec(&config)?)?;
-    let mut server = tokio::process::Command::new("sh")
-        .args([
-            "-c",
-            r#""$1" controller --server-pid "$$" --server-endpoint "$2" --instance "$3" --control-group "$4" --socket-directory "$5" & echo $!; wait"#,
-            "server-supervisor",
-        ])
-        .arg(executable)
-        .arg("http://127.0.0.1:1")
-        .env("RUA_CONTROLLER_CREDENTIAL", "test-launch-credential")
-        .arg(uuid::Uuid::new_v4().to_string())
-        .arg(format!("arm={}", config_path.display()))
-        .arg(temporary.path())
-        .stdout(std::process::Stdio::piped())
-        .kill_on_drop(true)
+    let directory = temporary.path();
+    let example = root.join("examples/rotary_joint");
+    let mut server = server_command(&root, directory, &example.join("configuration"))
+        .arg("--config")
+        .arg(example.join("server.json"))
         .spawn()?;
-    let mut output = BufReader::new(server.stdout.take().ok_or("no stdout")?);
-    let mut line = String::new();
-    let deadline = Duration::from_secs(5);
-    tokio::time::timeout(deadline, output.read_line(&mut line)).await??;
-    let controller_pid = line.trim().parse::<i32>()?;
-    let result = tokio::time::timeout(deadline, async {
-        let plant_socket = temporary.path().join("arm.plant.sock");
-        let mut simulator = loop {
-            if let Ok(socket) = tokio::net::UnixStream::connect(&plant_socket).await {
-                break socket;
-            }
+    let mut output = BufReader::new(server.stderr.take().unwrap()).lines();
+    let address = tls::wait_for_http_address(&mut output).await?;
+    let api = hebbian_rua::RuaApi::open(&address, None)?;
+    let connection = directory.join("work/controllers/main/controller.connection");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !connection.exists() || api.list_robots().await?.is_empty() {
             tokio::time::sleep(Duration::from_millis(25)).await;
-        };
-        simulator.write_all(b"{\"protocol_version\":").await?;
-        // WHY: Sending more than the socket buffer establishes that the controller
-        // has begun reading the hello, which remains incomplete.
-        simulator.write_all(&vec![b' '; 512 * 1024]).await?;
-        server.kill().await?;
-        // WHY: The controller owns the inherited stdout pipe. EOF
-        // observes exit independently of how soon the container reaps the orphan.
-        let mut remainder = Vec::new();
-        output.read_to_end(&mut remainder).await?;
-        drop(simulator);
-        Ok::<(), std::io::Error>(())
+        }
+        Ok::<_, anyhow::Error>(())
     })
-    .await;
-    if !matches!(result, Ok(Ok(()))) {
-        let _ = nix::sys::signal::kill(
-            nix::unistd::Pid::from_raw(controller_pid),
-            nix::sys::signal::Signal::SIGKILL,
-        );
-    }
-    result??;
+    .await??;
+    assert_eq!(connection.metadata()?.permissions().mode() & 0o077, 0);
+    let is_online = async || -> anyhow::Result<bool> {
+        Ok(api.list_robots().await?[0].control_groups[0].feedback_fresh)
+    };
+    assert!(!is_online().await?);
+    let mut controller = local_controller(directory, "main").spawn()?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !is_online().await? {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    assert!(
+        !local_controller(directory, "main")
+            .status()
+            .await?
+            .success()
+    );
+    server.kill().await?;
+    tokio::time::timeout(Duration::from_secs(15), controller.wait()).await??;
+    let stale = local_controller(directory, "main").output().await?;
+    assert!(!stale.status.success());
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("no longer publishing"));
     Ok(())
 }
 
@@ -939,6 +837,8 @@ async fn losing_one_robots_controller_leaves_the_other_robot_in_control()
         let _drain_output = tokio::spawn(async move {
             while output.next_line().await.is_ok_and(|line| line.is_some()) {}
         });
+        run_controller_service(temporary.path(), "simulation");
+        run_controller_service(temporary.path(), "stand_in");
         let simulator = run_grouped_test_simulator(&work_directory).await?;
         let api = RuaApi::open(&address, None)?;
         let robot_serving = |control_group: &'static str| {
@@ -1394,6 +1294,7 @@ async fn a_rotary_joint_moves_and_returns_home_without_a_tool()
         let _output = tokio::spawn(async move {
             while output.next_line().await.is_ok_and(|line| line.is_some()) {}
         });
+        run_controller_service(temporary.path(), "main");
         // WHY: The HTTP listener binds before the first event snapshot is available.
         let client = loop {
             match RuaClient::connect(&address).await {
@@ -1562,6 +1463,8 @@ async fn start_robot_lab(
         .spawn()?;
     let mut output = BufReader::new(server.stderr.take().unwrap()).lines();
     let origin = tls::wait_for_http_address(&mut output).await?;
+    run_controller_service(directory.path(), "pair");
+    run_controller_service(directory.path(), "solo");
     Ok((server, origin))
 }
 

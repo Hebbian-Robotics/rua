@@ -4,6 +4,7 @@ use sha2::Digest;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::controller_connection::PlantSelection;
 use anyhow::{Context, Result, ensure};
 use hebbian_contracts::{
     AdapterSerial, ArmPart, CalibrationSnapshot, CameraBinding, CameraName, CameraPart,
@@ -11,7 +12,6 @@ use hebbian_contracts::{
     ControllerFleet, ControllerProvisioning, ControllerProvisioningRevision, GroupConfiguration,
     HostIdentity, Identifier,
 };
-use hebbian_rua_server::controller_process::PlantSelection;
 use hebbian_rua_server::media_status::MediaStatus;
 use hebbian_rua_server::recording::SharedRecordingNotice;
 use hebbian_rua_server::web::{MediaCapabilities, SharedCameraRole, SharedCameraRoom};
@@ -138,15 +138,18 @@ impl GroupManager {
         media: &crate::media::MediaPlan,
     ) -> Result<Composition> {
         let host = match deployment {
-            ControllerDeployment::Local(PlantSelection::ConfiguredHardware) => {
-                crate::host_identity::local_host()
-            }
-            ControllerDeployment::Local(PlantSelection::Simulator { .. }) => {
-                HostIdentity::Simulated
-            }
-            ControllerDeployment::Local(PlantSelection::NoPhysicsStandIn { .. }) => {
-                HostIdentity::StandIn
-            }
+            ControllerDeployment::Local {
+                plant: PlantSelection::ConfiguredHardware,
+                ..
+            } => crate::host_identity::local_host(),
+            ControllerDeployment::Local {
+                plant: PlantSelection::Simulator { .. },
+                ..
+            } => HostIdentity::Simulated,
+            ControllerDeployment::Local {
+                plant: PlantSelection::NoPhysicsStandIn,
+                ..
+            } => HostIdentity::StandIn,
             // WHY: Only the remote controller can read its board. Until it reports
             // one, the robot keeps the host it last reported.
             ControllerDeployment::Remote(remote) => {
@@ -375,7 +378,7 @@ impl GroupManager {
                     .map(AdapterSerial::try_from)
                     .transpose()
                     .map_err(anyhow::Error::msg)?,
-                ControllerDeployment::Local(_) => control_group.adapter_serial.clone(),
+                ControllerDeployment::Local { .. } => control_group.adapter_serial.clone(),
             };
             // INVARIANT: A provisioned control group keeps the adapter it was provisioned
             // with, whether the server or a remote assignment names it.
@@ -550,8 +553,8 @@ impl Management for GroupManager {
         let template = &provisioned.deployment;
         let source = &template.group;
 
-        // WHY: A candidate is validated before the old controller stops. Never overwrite
-        // its launch files, even when two plans propose different values for a revision.
+        // WHY: A candidate is validated while the current assignment is live. Never overwrite
+        // its configuration files, even when two plans propose different values for a revision.
         let directory = isolated_directory(self.staging.path(), group)?;
         let activation_directory = tempfile::Builder::new()
             .prefix(&format!("{revision}-"))

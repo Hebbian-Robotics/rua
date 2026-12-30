@@ -3211,51 +3211,17 @@
           },
           {
             "properties": {
-              "guard_released": {
-                "type": "boolean"
-              },
               "phase": {
                 "const": "unavailable",
                 "type": "string"
               },
               "reason": {
                 "type": "string"
-              },
-              "reports": {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
               }
             },
             "required": [
               "phase",
-              "reason",
-              "guard_released",
-              "reports"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "phase": {
-                "const": "waiting_for_guard",
-                "type": "string"
-              },
-              "reason": {
-                "type": "string"
-              },
-              "reports": {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              }
-            },
-            "required": [
-              "phase",
-              "reason",
-              "reports"
+              "reason"
             ],
             "type": "object"
           }
@@ -6600,17 +6566,6 @@
         "required": [
           "record",
           "run"
-        ],
-        "type": "object"
-      },
-      "ReconnectRequest": {
-        "properties": {
-          "supported": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "supported"
         ],
         "type": "object"
       },
@@ -11607,64 +11562,6 @@
           }
         },
         "summary": "The availability and guard reports for one controller group.",
-        "x-rua-scope": "robot",
-        "x-sdk": false
-      }
-    },
-    "/v1/robots/{robot_id}/controller/reconnect": {
-      "post": {
-        "operationId": "reconnect_controller_group",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "robot_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ReconnectRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ControllerStatus"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Reconnect one locally supervised controller after the operator supports its control groups.",
         "x-rua-scope": "robot",
         "x-sdk": false
       }

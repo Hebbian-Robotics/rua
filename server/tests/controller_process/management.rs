@@ -195,6 +195,11 @@ impl Server {
         let mut stderr =
             BufReader::new(child.stderr.take().context("Missing server stderr")?).lines();
         let root = wait_for_http_address(&mut stderr).await?;
+        if remote.is_none() {
+            super::run_controller_service(directory, "pair");
+        }
+        super::run_controller_service(directory, "bench");
+        super::run_controller_service(directory, "extra");
         tokio::spawn(async move {
             while let Ok(Some(line)) = stderr.next_line().await {
                 if !line.contains("media companion") {

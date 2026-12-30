@@ -207,6 +207,7 @@ fn simulator_setups(
             .with_context(|| format!("Cannot listen on {}", plant_path.display()))?;
         listeners.push((control_group, listener));
     }
+    tracing::info!(socket_directory = %directory.display(), "Simulator plant sockets are ready");
     let mut setups = Vec::new();
     for (control_group, listener) in listeners {
         let name = control_group.name.as_str();

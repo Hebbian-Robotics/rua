@@ -16,13 +16,8 @@ struct MediaArguments {
 
 #[derive(Subcommand)]
 enum MediaCommand {
-    /// List local video capture devices.
-    CameraDevices,
-    #[command(disable_help_flag = true)]
-    Livekit {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        arguments: Vec<OsString>,
-    },
+    #[command(flatten)]
+    Camera(camera_cli::CameraCommand),
     #[command(hide = true)]
     ProbeLivekit,
     Record(rua_media::recorder::Arguments),
@@ -32,9 +27,9 @@ enum MediaCommand {
 use config::ServeArguments;
 use error::PublisherError;
 use hebbian_contracts::{RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE, RecordingWarning};
-use livekit_camera_publisher::capture;
+mod camera_cli;
 use server_access::Credentials;
-use std::{ffi::OsString, io, process::ExitCode, sync::Arc};
+use std::{io, process::ExitCode, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 async fn serve(arguments: ServeArguments) -> Result<(), PublisherError> {
@@ -121,56 +116,12 @@ async fn serve(arguments: ServeArguments) -> Result<(), PublisherError> {
 }
 
 fn main() -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn,rua_media=info")),
-        )
-        .with_writer(std::io::stderr)
-        .with_ansi(false)
-        .init();
-    // WHY: LiveKit signaling needs an explicit default when both TLS providers are enabled.
-    if rustls::crypto::aws_lc_rs::default_provider()
-        .install_default()
-        .is_err()
-    {
-        tracing::error!("A rustls crypto provider is already installed");
-        return ExitCode::FAILURE;
-    }
-    let result = if std::env::args_os()
-        .nth(1)
-        .is_some_and(|argument| argument == "__capture")
-    {
-        capture::run_capture_process()
-            .map(|()| ExitCode::SUCCESS)
-            .map_err(PublisherError::from)
-    } else {
-        run_with_runtime()
-    };
-    match result {
-        Ok(exit_code) => exit_code,
-        Err(error) => {
-            eprintln!("hebbian-rua-media: {error}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-fn run_with_runtime() -> Result<ExitCode, PublisherError> {
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?
-        .block_on(run())
+    camera_cli::execute(run())
 }
 
 async fn run() -> Result<ExitCode, PublisherError> {
     match MediaArguments::parse().command {
-        MediaCommand::CameraDevices => list_camera_devices()?,
-        MediaCommand::Livekit { arguments } => {
-            let publisher_arguments =
-                std::iter::once(OsString::from("rua camera livekit")).chain(arguments);
-            livekit_camera_publisher::cli::run_process_from(publisher_arguments).await?;
-        }
+        MediaCommand::Camera(command) => command.run().await?,
         MediaCommand::ProbeLivekit => probe_livekit().await?,
         MediaCommand::Serve(arguments) => serve(arguments).await?,
         MediaCommand::Record(arguments) => match rua_media::recorder::record(arguments).await? {
@@ -182,21 +133,6 @@ async fn run() -> Result<ExitCode, PublisherError> {
         },
     }
     Ok(ExitCode::SUCCESS)
-}
-
-fn list_camera_devices() -> Result<(), PublisherError> {
-    cameras::initialize()?;
-    let devices: Vec<_> = cameras::list_cameras()?
-        .into_iter()
-        .map(|camera| {
-            serde_json::json!({
-                "name": camera.human_name(),
-                "device": camera.index().as_string(),
-            })
-        })
-        .collect();
-    println!("{}", serde_json::Value::Array(devices));
-    Ok(())
 }
 
 async fn probe_livekit() -> Result<(), PublisherError> {

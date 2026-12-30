@@ -187,8 +187,9 @@ def check_live_installation(server_binary: str) -> None:
         with (directory / "server.log").open("w+") as log:
             process = subprocess.Popen(
                 [
-                    server_binary,
-                    "serve",
+                    "rua",
+                    "server",
+                    "start",
                     "--local-only-no-remote-cameras",
                     "--configuration-directory",
                     str(config.parent.parent),
@@ -200,19 +201,38 @@ def check_live_installation(server_binary: str) -> None:
                     "127.0.0.1:0",
                 ],
                 cwd=directory,
-                env=environment,
+                env=environment | {"HEBBIAN_RUA_SERVER": server_binary},
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
+            controller: subprocess.Popen[bytes] | None = None
             peer: threading.Thread | None = None
             try:
                 socket_path = directory / "arm.plant.sock"
                 deadline = time.monotonic() + 20
-                while not socket_path.exists():
+                connection = directory / "controllers/main/controller.connection"
+                while not connection.exists():
                     if process.poll() is not None or time.monotonic() > deadline:
                         raise RuntimeError(
-                            "Installed server did not open the simulator socket"
+                            "Server did not publish a controller connection"
+                        )
+                    time.sleep(0.05)
+                controller = subprocess.Popen(
+                    ["rua", "controller", "start", "--connection-file", connection],
+                    cwd=directory,
+                    env=environment,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                )
+                while not socket_path.exists():
+                    if (
+                        controller.poll() is not None
+                        or process.poll() is not None
+                        or time.monotonic() > deadline
+                    ):
+                        raise RuntimeError(
+                            "Installed controller did not open the simulator socket"
                         )
                     time.sleep(0.05)
                 peer = threading.Thread(
@@ -235,6 +255,9 @@ def check_live_installation(server_binary: str) -> None:
                     except subprocess.TimeoutExpired:
                         os.killpg(process.pid, signal.SIGKILL)
                         process.wait()
+                if controller is not None and controller.poll() is None:
+                    controller.terminate()
+                    controller.wait(timeout=15)
                 if peer is not None:
                     peer.join(timeout=2)
 
@@ -246,6 +269,10 @@ def main() -> None:
         ["state", "--help"],
         ["debug", "traces", "--help"],
         ["auth", "--help"],
+        ["controller", "start", "--help"],
+        ["camera", "devices", "--help"],
+        ["camera", "publish", "--help"],
+        ["camera", "livekit", "--help"],
     ):
         subprocess.run(["rua", *command], check=True)
     for executable in ("hebbian-rua-server", "hebbian-rua-media", "so101"):
