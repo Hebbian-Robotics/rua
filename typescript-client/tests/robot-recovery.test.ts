@@ -4,7 +4,7 @@ import { expect, test } from "vitest";
 import { createRobotTools, createRuaClient } from "../src/index.js";
 import { stateMessage } from "./server-fakes.js";
 
-test.each(["holding", "faulted"] as const)(
+test.each(["holding", "faulted", "disabled"] as const)(
   "waiting for control group recovery ends when the control group is %s",
   async (terminalMode) => {
     const instance = "11111111-1111-4111-8111-111111111111";
