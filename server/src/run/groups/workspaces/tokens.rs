@@ -12,7 +12,7 @@ use hebbian_contracts::{
     CreatedAccountToken, RevokeAccountTokenResponse,
 };
 use hebbian_rua_server::workspace_catalog::{
-    AccountTokenStore, IssuedAccountToken, NewAccountToken, TokenInsertion, TokenOwner,
+    AccountTokenStore, NewAccountToken, TokenInsertion, TokenOwner,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -323,126 +323,5 @@ impl AccountTokenStore for BuiltInAccountTokens {
             Ok(())
         })
         .await
-    }
-
-    async fn import(&self, tokens: Vec<IssuedAccountToken>) -> anyhow::Result<()> {
-        run_database_operation(self.0.clone(), move |database| {
-            for token in tokens {
-                database.execute(
-                    "INSERT INTO account_api_tokens
-                         (id, issuer, subject, label, digest, scope, expires_at)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING",
-                    params![
-                        token.id.to_string(),
-                        token.owner.issuer,
-                        token.owner.subject,
-                        token.label,
-                        token.digest.as_slice(),
-                        token.scope.as_str(),
-                        token.expires_at
-                    ],
-                )?;
-            }
-            Ok(())
-        })
-        .await
-    }
-}
-
-// INVARIANT: A server that moves to an external token store keeps every
-// unexpired token it issued. Each moved token is deleted locally only after the
-// store holds it, so a revocation in the new store is never undone.
-pub(super) async fn move_local_tokens(
-    local: WorkspaceDatabase,
-    store: &dyn AccountTokenStore,
-) -> anyhow::Result<usize> {
-    let local_tokens = read_database(local.clone(), |database| {
-        database.query_all(
-            "SELECT id, issuer, subject, label, digest, scope, expires_at
-             FROM account_api_tokens WHERE expires_at > $1",
-            params![unix_seconds()?],
-            |row| {
-                Ok(IssuedAccountToken {
-                    id: row.get::<String>(0)?.parse()?,
-                    owner: TokenOwner {
-                        issuer: row.get(1)?,
-                        subject: row.get(2)?,
-                    },
-                    label: row.get(3)?,
-                    digest: row
-                        .get::<Vec<u8>>(4)?
-                        .try_into()
-                        .map_err(|_| anyhow::anyhow!("Stored token digest is not 32 bytes"))?,
-                    scope: parse_scope(&row.get::<String>(5)?),
-                    expires_at: row.get(6)?,
-                })
-            },
-        )
-    })
-    .await?;
-    if local_tokens.is_empty() {
-        return Ok(0);
-    }
-    let moved: Vec<String> = local_tokens
-        .iter()
-        .map(|token| token.id.to_string())
-        .collect();
-    store.import(local_tokens).await?;
-    let count = moved.len();
-    run_database_operation(local, move |database| {
-        for id in moved {
-            database.execute("DELETE FROM account_api_tokens WHERE id = $1", params![id])?;
-        }
-        Ok(())
-    })
-    .await?;
-    tracing::info!(count, "Moved account API tokens to the workspace store");
-    Ok(count)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn store_at(path: &std::path::Path) -> anyhow::Result<BuiltInAccountTokens> {
-        Ok(BuiltInAccountTokens(WorkspaceDatabase::sqlite(path)?))
-    }
-
-    #[tokio::test]
-    async fn moving_to_another_store_keeps_tokens_working_and_revocations_final()
-    -> anyhow::Result<()> {
-        let directory = tempfile::tempdir()?;
-        let local_tokens = store_at(&directory.path().join("local.sqlite3"))?;
-        let hosted = store_at(&directory.path().join("hosted.sqlite3"))?;
-        let owner = TokenOwner {
-            issuer: "issuer".into(),
-            subject: "person".into(),
-        };
-        let input = NewToken {
-            label: "laptop".into(),
-            scope: TokenScope::Control,
-        };
-        let IssueOutcome::Issued { id, token } =
-            issue(&local_tokens, owner.clone(), TokenIssuer::Cloud, &input).await?
-        else {
-            anyhow::bail!("Failed to issue a token");
-        };
-        let digest = TokenIssuer::Cloud.digest(&token).expect("A cloud token");
-
-        assert_eq!(move_local_tokens(local_tokens.0.clone(), &hosted).await?, 1);
-        assert_eq!(
-            hosted.identify(digest).await?,
-            Some((owner.clone(), TokenScope::Control))
-        );
-        assert_eq!(local_tokens.identify(digest).await?, None);
-
-        hosted.delete(owner, id).await?;
-        assert_eq!(move_local_tokens(local_tokens.0.clone(), &hosted).await?, 0);
-        assert_eq!(
-            hosted.identify(digest).await?,
-            None,
-            "A revoked token stays revoked"
-        );
-        Ok(())
     }
 }

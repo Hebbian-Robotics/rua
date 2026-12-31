@@ -123,11 +123,10 @@ for controller `main`. Give each host only its own credential. After rotating
 the root, provision all remote controllers again and verify each connection.
 Retire the controller ID to revoke its binding.
 
-The peers prefer hybrid `X25519MLKEM768` over TLS 1.3 and support classical
-fallback with existing certificates. For new certificates, P-384 and RSA-3072
-are classical options. Before using ML-DSA in private PKI, verify the chain and
-leaf key with every peer and terminating proxy. Keep a classical certificate
-for the [ESP32-S3 controller](../firmware/esp32/README.md) and older controllers.
+The peers prefer hybrid `X25519MLKEM768` over TLS 1.3. Before using ML-DSA in
+private PKI, verify the chain and leaf key with every peer and terminating
+proxy. Use a classical certificate for the
+[ESP32-S3 controller](../firmware/esp32/README.md).
 
 | Arm assignment | Configuration |
 | --- | --- |
@@ -275,9 +274,8 @@ keeps the newest sample per arm among pending updates and preserves the order
 of logged events and readiness transitions.
 
 The controller connects to the motor runtime using bidirectional gRPC over
-`motor.sock`. This private Unix socket requires no TCP port. Deploy both
-services together with the arms disabled or powered off when upgrading to
-motor protocol 3. The motor loop reports whether a bus disconnected while
+`motor.sock`. This private Unix socket requires no TCP port.
+The motor loop reports whether a bus disconnected while
 disabled. A powered recovery must finish verifying its hold before handoff.
 The shared directory also contains the model cache and trace spool.
 Protect it as control access. The controller downloads the assigned configuration
@@ -285,9 +283,9 @@ and opens the authenticated stream. The motor runtime resolves the adapters,
 runs coordinated trajectories, holds position and monitors feedback. Keep
 that process and its guards running throughout a controller update.
 
-1. Stage the replacement and keep the previous executable available. Compare
-   `hebbian-rua-server motor-runtime --protocol` on both builds. A mismatch
-   requires a full installation with the arms disabled or powered off.
+1. Compare `hebbian-rua-server motor-runtime --protocol` on the running and
+   replacement builds. Continue only if the protocols match. A mismatch
+   requires installing both services with the arms disabled or powered off.
 2. On a [managed group](controller-configuration.md#enable-local-configuration-management),
    read `GET /v1/controllers/{id}/configuration/status`. Record the revision,
    configuration ID, motor runtime ID and arm modes. Wait for commands, jobs and reservations
@@ -580,7 +578,7 @@ rua debug traces list
 rua debug traces pull --output ./traces
 ```
 
-Pass listed IDs to `pull` to select files. Downloads use `<trace-id>.mcap`. Older traces keep their `.jsonl.gz` downloads.
+Pass listed IDs to `pull` to select files. Check the file extension before opening a trace.
 The same ID works with `GET /v1/robots/{robot_id}/traces/{id}` and survives restarts at the same
 path.
 
@@ -658,7 +656,7 @@ with open("trace.mcap", "rb") as source:
 
 Install the `mcap` Python package to run the example on a finished trace.
 A live file can lack its final index. Recover a copy with `mcap recover`
-before using indexed readers. Legacy downloads contain gzip-compressed JSON lines.
+before using indexed readers.
 
 ### Measure cycle timing
 

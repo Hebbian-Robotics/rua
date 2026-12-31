@@ -156,8 +156,7 @@ archive backend.
 
 To use a provisioned Postgres history schema, set `RUA_HISTORY_DATABASE_URL`
 and `RUA_HISTORY_NAMESPACE`. Use TLS, a dedicated credential and a distinct
-namespace per deployment. Each API group has separate history. Switching
-stores leaves existing SQLite history in its original file.
+namespace per deployment. Each API group has separate history.
 
 ### History retention
 
@@ -184,9 +183,7 @@ deduplicates matching records and reports conflicting IDs. Queries return
 JSON lines.
 
 For jobs without a robot ID, the trace view only links events that appeared
-in the same source snapshot as the job. Older archives without source records
-count as one snapshot each. If an older tool combined several robots or you
-see `Incomplete history trace sources`, merge the original exports again.
+in the same source snapshot as the job.
 
 | Table or view | Use |
 | --- | --- |

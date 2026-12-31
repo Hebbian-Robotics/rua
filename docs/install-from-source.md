@@ -50,9 +50,7 @@ uv run rua-dev package component sdk dist
 uv run rua-dev package component server dist
 ```
 
-Install both local wheels in the adapter environment. The published
-`0.3.1` SDK predates `JointAdapter`. Use [its tagged examples](https://github.com/Hebbian-Robotics/rua/tree/v0.3.1/examples)
-with that release.
+Install both local wheels in the adapter environment.
 
 ## Build the media companion
 
@@ -123,8 +121,6 @@ with either backend. Set `RUA_DATABASE_URL` in the server environment to
 select a specific SQLite file or an existing PostgreSQL database. RUA
 creates its tables on startup. With an explicit URL, a new database starts
 with an empty fleet. Use the same URL and management settings on restart.
-Pointing at a different database selects a different fleet. RUA does not
-copy records between databases.
 
 With `rua` and the separately installed `hebbian-rua-server` on your
 `PATH`, start an instance using a dedicated SQLite file. Set
@@ -313,12 +309,10 @@ verifies account credentials. RUA applies the workspace access policy to
 the verified identity.
 
 The built-in catalog uses the [server database](#choose-the-server-database).
-Server integrators can supply a Rust catalog implementation through
-`hebbian_rua_server::workspace_catalog::WorkspaceCatalog` and the
-`run_server_cli` entry point. A catalog implementation also supplies the
-account token store and the viewer grant journal. On its first start with an
-external catalog, the server moves its unexpired local API tokens into that
-store and deletes them locally.
+To enforce deployment-specific access rules, supply a catalog factory through
+`ServerExtensions::workspace_catalog`. The [shared PostgreSQL catalog](architecture.md#workspaces-and-robots)
+accepts a `WorkspacePolicy` and provides the account token store and viewer
+grant journal.
 
 Shared mode serves workspace inventory, membership, arm feedback, and
 controller commands and events. Controller-wide access requires permission to
