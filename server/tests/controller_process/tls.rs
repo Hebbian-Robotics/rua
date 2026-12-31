@@ -45,18 +45,14 @@ async fn pair_only_preserves_the_code_until_it_can_save_a_new_connection() -> an
     writeln!(input, "{code}")?;
     input.rewind()?;
     let endpoint = format!("https://localhost:{}", address.port());
-    let pair = |path: &Path| -> anyhow::Result<_> {
+    let pair = |path: Option<&Path>| -> anyhow::Result<_> {
         let mut command =
             tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-controller"));
         command
-            .args([
-                "controller",
-                "--pair-only",
-                "--server-endpoint",
-                &endpoint,
-                "--connection-file",
-            ])
-            .arg(path)
+            .args(["controller", "--pair-only", "--server-endpoint", &endpoint])
+            .current_dir(directory)
+            .env("HOME", directory)
+            .env("XDG_CONFIG_HOME", "relative")
             .env(
                 "SSL_CERT_FILE",
                 fixtures.join("controller-loopback-test-cert.pem"),
@@ -64,22 +60,37 @@ async fn pair_only_preserves_the_code_until_it_can_save_a_new_connection() -> an
             .env_remove("SSL_CERT_DIR")
             .stdin(input.try_clone()?)
             .kill_on_drop(true);
+        if let Some(path) = path {
+            command.arg("--connection-file").arg(path);
+        }
         Ok(command)
     };
-    let connection = directory.join("connection.json");
+    // INVARIANT: With a relative XDG_CONFIG_HOME the CLI saves under HOME.
+    let connection = directory.join(".config/rua/controller.json");
+    std::fs::create_dir_all(directory.join(".config/rua"))?;
     let lock = std::fs::File::create(connection.with_added_extension("lock"))?;
     lock.try_lock()?;
-    assert!(!pair(&connection)?.output().await?.status.success());
+    let busy = pair(None)?.output().await?;
+    assert!(!busy.status.success());
+    assert_eq!(
+        serde_json::from_slice::<String>(&busy.stdout)?,
+        "connection_in_use"
+    );
     drop(lock);
     let existing = directory.join("existing.json");
     std::fs::write(&existing, b"keep")?;
-    assert!(!pair(&existing)?.output().await?.status.success());
+    let occupied = pair(Some(&existing))?.output().await?;
+    assert!(!occupied.status.success());
+    assert_eq!(
+        serde_json::from_slice::<String>(&occupied.stdout)?,
+        "connection_exists"
+    );
     assert_eq!(std::fs::read(existing)?, b"keep");
     let dangling = directory.join("dangling.json");
     std::os::unix::fs::symlink(&connection, &dangling)?;
-    assert!(!pair(&dangling)?.output().await?.status.success());
+    assert!(!pair(Some(&dangling))?.output().await?.status.success());
     assert_eq!(input.try_clone()?.stream_position()?, 0);
-    let output = tokio::time::timeout(STARTUP_TIMEOUT, pair(&connection)?.output()).await??;
+    let output = tokio::time::timeout(STARTUP_TIMEOUT, pair(None)?.output()).await??;
     assert!(output.status.success());
     let metadata = connection.symlink_metadata()?;
     assert!(metadata.is_file());
@@ -88,7 +99,14 @@ async fn pair_only_preserves_the_code_until_it_can_save_a_new_connection() -> an
     assert_eq!(saved["endpoint"], endpoint);
     let credential = super::remote_credential("main")?;
     assert_eq!(saved["credential"], credential);
-    for log in [output.stdout, output.stderr] {
+    for log in [
+        busy.stdout,
+        busy.stderr,
+        occupied.stdout,
+        occupied.stderr,
+        output.stdout,
+        output.stderr,
+    ] {
         let log = String::from_utf8_lossy(&log);
         assert!(!log.contains(&code.to_string()) && !log.contains(&credential));
     }

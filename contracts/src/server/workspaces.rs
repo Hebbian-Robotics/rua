@@ -22,6 +22,34 @@ pub struct RobotEnrollment {
     pub pairing_code: uuid::Uuid,
 }
 
+/// Safe diagnostics from the controller companion to the CLI during enrollment.
+/// No variant carries credentials, transport messages or server-provided text.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControllerPairingFailure {
+    ConnectionInUse,
+    ConnectionExists,
+    StorageUnavailable,
+    SecureConnection,
+    CodeRejected,
+    ServiceUnavailable,
+    SaveAfterRedemption,
+}
+
+impl std::fmt::Display for ControllerPairingFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::ConnectionInUse => "The controller connection is in use. Stop the other controller or choose another --connection-file.",
+            Self::ConnectionExists => "The controller connection already exists. Choose a new --connection-file.",
+            Self::StorageUnavailable => "Cannot prepare the controller connection file. Check the directory and its permissions.",
+            Self::SecureConnection => "Cannot establish a secure controller connection. Check the endpoint and its TLS certificate.",
+            Self::CodeRejected => "The server rejected the pairing code. It may have expired or already been used.",
+            Self::ServiceUnavailable => "The controller pairing service is unavailable. Retry the same command within 15 minutes.",
+            Self::SaveAfterRedemption => "The pairing code was redeemed but the connection could not be saved. Contact the server operator.",
+        })
+    }
+}
+
 /// A workspace available to the current operator.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct WorkspaceSummary {

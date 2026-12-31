@@ -28,6 +28,13 @@ the pairing code and saves a private controller connection. On later starts,
 run only `rua controller start`. To register a second controller on this host,
 give both commands a separate `--connection-file` path.
 
+Both commands use `$XDG_CONFIG_HOME/rua/controller.json` when
+`XDG_CONFIG_HOME` is an absolute path. Otherwise they use
+`$HOME/.config/rua/controller.json`. If pairing fails before the code is
+redeemed, correct the reported problem and retry the same command within
+15 minutes. If the code was redeemed but the file could not be saved,
+contact the server operator.
+
 On the other computer, sign in as a member of Lab. Wait for fresh feedback
 in the robot listing before connecting.
 

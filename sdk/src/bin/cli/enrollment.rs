@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use clap::Args;
 use hebbian_rua::Error;
-use hebbian_rua::contracts::{Identifier, RobotEnrollment, RobotEnrollmentRequest};
+use hebbian_rua::contracts::{
+    ControllerPairingFailure, Identifier, RobotEnrollment, RobotEnrollmentRequest,
+};
 use hebbian_rua::hosted::parse_origin;
 use reqwest::{Client, RequestBuilder, Url, redirect::Policy};
 use serde::de::DeserializeOwned;
@@ -165,7 +167,7 @@ fn pair_controller(
         .arg(connection)
         .env_remove("RUA_API_TOKEN")
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|error| Failure::Io(format!("Cannot start the controller: {error}")))?;
@@ -173,11 +175,20 @@ fn pair_controller(
         .stdin
         .take()
         .is_some_and(|mut stdin| writeln!(stdin, "{}", enrollment.pairing_code).is_ok());
-    let status = child
-        .wait()
+    let output = child
+        .wait_with_output()
         .map_err(|error| Failure::Io(error.to_string()))?;
-    if !sent || !status.success() {
-        return Err(Error::Connection("Controller pairing failed. Check the controller endpoint and file permissions, then retry the same command within 15 minutes. If the code was already redeemed, contact the server operator.".into()).into());
+    if !sent || !output.status.success() {
+        // WHY: Raw companion logs may contain server-controlled text or credentials.
+        let detail = serde_json::from_slice::<ControllerPairingFailure>(&output.stdout)
+            .map_or_else(
+                |_| {
+                    "The controller companion failed without a recognized pairing result."
+                        .to_owned()
+                },
+                |failure| failure.to_string(),
+            );
+        return Err(Error::Connection(format!("Controller pairing failed. {detail}")).into());
     }
     Ok(())
 }
