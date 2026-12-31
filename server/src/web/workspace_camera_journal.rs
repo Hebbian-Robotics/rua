@@ -14,6 +14,8 @@ use super::{SHARED_VIEWER_JOIN_WINDOW, revoke_shared_viewer};
 use crate::database::{Database, params, postgres};
 use crate::workspace_catalog::ViewerGrantJournal;
 
+static LOOKUPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
 // WHY: Coalesce recovery reads by room. Keep checking for late joins at the
 // same interval as individual revocation until all original tokens expire.
 struct Snapshot {
@@ -32,7 +34,6 @@ impl RoomRecovery {
         identity: &str,
         deadline: tokio::time::Instant,
     ) {
-        static LOOKUPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
         const INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
         loop {
             let mut cached = self.0.lock().await;
@@ -81,6 +82,9 @@ impl RoomRecovery {
 
 pub struct SharedCameraJournal {
     grants: Arc<dyn ViewerGrantJournal>,
+    credentials: Credentials,
+    join_deadline: tokio::time::Instant,
+    rooms: Mutex<BTreeSet<String>>,
 }
 
 impl SharedCameraJournal {
@@ -92,11 +96,16 @@ impl SharedCameraJournal {
         credentials: Credentials,
     ) -> Result<Arc<Self>> {
         let pending = grants.pending().await?;
-        let journal = Arc::new(Self { grants });
+        let join_deadline = tokio::time::Instant::now() + SHARED_VIEWER_JOIN_WINDOW;
+        let journal = Arc::new(Self {
+            grants,
+            credentials: credentials.clone(),
+            join_deadline,
+            rooms: Mutex::default(),
+        });
         if !pending.is_empty() {
             let journal = Arc::clone(&journal);
             runtime.spawn(async move {
-                let join_deadline = tokio::time::Instant::now() + SHARED_VIEWER_JOIN_WINDOW;
                 let mut recoveries = tokio::task::JoinSet::new();
                 let mut snapshots = BTreeMap::<String, Arc<RoomRecovery>>::new();
                 let writes = Arc::new(tokio::sync::Semaphore::new(4));
@@ -137,6 +146,71 @@ impl SharedCameraJournal {
             });
         }
         Ok(journal)
+    }
+
+    // WHY: A room can outlive its catalog. Reconcile only rooms served by this
+    // process, once when mounted and once after outstanding tokens expire.
+    pub fn recover_rooms(self: &Arc<Self>, runtime: &Handle, settings: &super::WebSettings) {
+        let mut rooms = self
+            .rooms
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for room in settings
+            .room
+            .iter()
+            .chain(settings.shared_cameras.values().map(|camera| &camera.room))
+        {
+            if rooms.insert(room.clone()) {
+                let journal = Arc::clone(self);
+                let room = room.clone();
+                runtime.spawn(async move { journal.recover_room(&room).await });
+            }
+        }
+    }
+
+    pub(super) async fn recover_room(&self, room: &str) {
+        loop {
+            let started = tokio::time::Instant::now();
+            let untracked = {
+                let _permit = LOOKUPS.acquire().await;
+                self.untracked_viewers(room).await
+            };
+            match untracked {
+                Ok(viewers) => {
+                    futures_util::future::join_all(viewers.iter().map(|identity| {
+                        revoke_shared_viewer(&self.credentials, room, identity, self.join_deadline)
+                    }))
+                    .await;
+                    if started >= self.join_deadline {
+                        return;
+                    }
+                    tokio::time::sleep_until(self.join_deadline).await;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "Could not reconcile camera viewers. Retrying.");
+                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                }
+            }
+        }
+    }
+
+    async fn untracked_viewers(&self, room: &str) -> Result<BTreeSet<String>> {
+        let mut viewers = self.credentials.participant_identities(room).await?;
+        viewers.retain(|identity| {
+            identity
+                .strip_prefix("workspace-viewer-")
+                .is_some_and(|suffix| uuid::Uuid::parse_str(suffix).is_ok())
+        });
+        // INVARIANT: A viewer cannot join until its grant commits. Read the journal
+        // after LiveKit so a concurrent admission always has its grant here.
+        if !viewers.is_empty() {
+            for (identity, rooms) in self.grants.pending().await? {
+                if rooms.contains(room) {
+                    viewers.remove(&identity);
+                }
+            }
+        }
+        Ok(viewers)
     }
 
     pub(super) async fn record(&self, identity: String, rooms: BTreeSet<String>) -> Result<()> {

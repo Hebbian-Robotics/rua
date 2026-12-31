@@ -46,6 +46,7 @@ pub(super) struct Group {
     draining: tokio::sync::watch::Sender<()>,
     telemetry: web::TelemetrySource,
     capabilities: web::MediaCapabilities,
+    camera_journal: Option<Arc<web::SharedCameraJournal>>,
     history: Option<super::ServerHistory>,
     recording_archive: Option<crate::RecordingArchiveFactory>,
 }
@@ -212,6 +213,9 @@ impl Installed {
                 move || sessions.open_session_id()
             }),
         )?;
+        if let Some(journal) = &group.camera_journal {
+            journal.recover_rooms(&group.runtime, &api.web);
+        }
         if let Some(activation) = activation {
             let check = activation.check;
             let maintenance = Arc::clone(&group.maintenance);
@@ -604,6 +608,9 @@ impl Group {
                     })
                 {
                     old.stop_media(&self.runtime);
+                }
+                if let Some(journal) = &self.camera_journal {
+                    journal.recover_rooms(&self.runtime, &deployment.web);
                 }
                 old.mounted
                     .replace_shared_camera_grants(deployment.web.shared_cameras);
@@ -1010,6 +1017,7 @@ pub(super) struct ControllerLifecycleManager {
     runtime: Handle,
     address: SocketAddr,
     capabilities: web::MediaCapabilities,
+    camera_journal: Option<Arc<web::SharedCameraJournal>>,
     management: Option<Arc<dyn Management>>,
     require_controller_membership: bool,
     history: Option<super::ServerHistory>,
@@ -1060,6 +1068,7 @@ impl ControllerLifecycleManager {
             draining: tokio::sync::watch::Sender::new(()),
             telemetry,
             capabilities: self.capabilities.clone(),
+            camera_journal: self.camera_journal.clone(),
             history: self.history.clone(),
             recording_archive: self.recording_archive.clone(),
         });
@@ -1146,12 +1155,19 @@ pub(super) fn mount(
         workspaces::Access::from_environment(address, workspace_identity, allow_unauthenticated)?;
     let enrollment = management.and_then(|store| store.enrollment());
     let workspace_stores = workspaces::configured_catalog(&access, workspace_catalog, database)?;
+    let camera_journal = match &access {
+        workspaces::Access::SharedIdentity(_) => {
+            recover_shared_camera_journal(runtime, capabilities, &workspace_stores)?
+        }
+        workspaces::Access::Operator(_) => None,
+    };
     let fleet = Arc::new(Fleet::default());
     let controllers = Arc::new(ControllerLifecycleManager {
         fleet: Arc::clone(&fleet),
         runtime: runtime.clone(),
         address,
         capabilities: capabilities.clone(),
+        camera_journal: camera_journal.clone(),
         management: management.cloned(),
         require_controller_membership,
         recording_archive,
@@ -1169,12 +1185,6 @@ pub(super) fn mount(
             )
             .with_state(Arc::clone(&fleet)),
     );
-    let camera_journal = match &access {
-        workspaces::Access::SharedIdentity(_) => {
-            recover_shared_camera_journal(runtime, capabilities, &workspace_stores)?
-        }
-        workspaces::Access::Operator(_) => None,
-    };
     let listener = match management {
         Some(store) => listener
             .merge(management::cameras::routes(store, Arc::clone(&fleet))?)

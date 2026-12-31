@@ -578,7 +578,7 @@ rua debug traces list
 rua debug traces pull --output ./traces
 ```
 
-Pass listed IDs to `pull` to select files. Downloads use `<trace-id>.mcap`.
+Pass listed IDs to `pull` to select files. Check the file extension before opening a trace.
 The same ID works with `GET /v1/robots/{robot_id}/traces/{id}` and survives restarts at the same
 path.
 

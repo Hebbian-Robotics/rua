@@ -115,7 +115,7 @@ submission with the same ID after losing its response.
 - `camera_names`, `camera_jpeg`,
   `recording_status`, `camera_invite`, `list_traces` and
   `download_trace` are HTTP helpers. Pass a listed trace ID to
-  `download_trace` to retrieve the MCAP file.
+  `download_trace` to retrieve the trace bytes in their stored format.
 
 Run `cargo test --locked -p hebbian-rua` for SDK unit and event-stream tests.
 After [source setup](../docs/install-from-source.md#prepare-the-checkout), run
