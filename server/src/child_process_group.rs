@@ -118,6 +118,12 @@ impl ChildProcessGroup {
 
 pub(crate) fn remove_operator_credentials(command: &mut std::process::Command) {
     command
+        .env_remove("AWS_ACCESS_KEY_ID")
+        .env_remove("AWS_SECRET_ACCESS_KEY")
+        .env_remove("AWS_SESSION_TOKEN")
+        .env_remove("AWS_TOKEN")
+        .env_remove("AWS_WEB_IDENTITY_TOKEN_FILE")
+        .env_remove("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE")
         .env_remove("RUA_MANAGEMENT_TOKEN")
         .env_remove("RUA_CONFIGURATION_OPERATOR_PROOF")
         .env_remove("RUA_CONFIGURATION_DATABASE_URL")

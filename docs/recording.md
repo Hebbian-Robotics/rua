@@ -132,10 +132,17 @@ Check the exit status. Status 3 means recovery discarded data.
 
 ### Recording archives
 
-A server embedding RUA can supply an object store through the recording
-archive factory. Keep storage namespaces stable across server replacements
-and use a separate prefix for each API group. The stock server stores
-recordings locally.
+RUA stores recordings locally by default. To archive recordings and motor
+traces in an existing S3 bucket, set `RUA_RECORDING_ARCHIVE=s3://my-bucket/site`
+on the server. Use a stable prefix unique to this installation. Each path
+segment can contain letters, digits, hyphens and underscores. RUA separates
+API groups automatically.
+
+Set `AWS_DEFAULT_REGION` and use an IAM role or set `AWS_ACCESS_KEY_ID`
+and `AWS_SECRET_ACCESS_KEY`. For S3-compatible services, set
+`AWS_ENDPOINT_URL_S3` to the service endpoint. For local HTTP testing,
+also set `AWS_ALLOW_HTTP=true`. If you embed RUA, a recording archive
+factory you supply takes precedence.
 
 The server removes the local MCAP only after a confirmed upload. Failed
 uploads report an error and leave the file available. Local files remain
