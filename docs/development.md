@@ -38,7 +38,14 @@ to check database persistence across server restarts. SQLite runs by default.
 To exercise PostgreSQL too, set `RUA_TEST_POSTGRES_URL` to a loopback test
 server such as `postgresql://rua_test@127.0.0.1:5432/postgres?sslmode=disable`.
 The test role needs `CREATEDB` to create and drop a temporary database.
-Linux CI runs both backends.
+Linux CI runs both backends. To exercise PostgreSQL history in a disposable
+database, run the following command. It creates the history tables and writes
+test data.
+
+```sh
+RUA_HISTORY_TEST_DATABASE_URL="$RUA_TEST_POSTGRES_URL" \
+  cargo test --locked -p hebbian-rua-core --lib -- runtime::history:: --ignored
+```
 
 The optional SO-101 policy preview tests exercise the real model through ONNX
 Runtime. Set `ORT_DYLIB_PATH` to a compatible runtime and place the private
@@ -190,9 +197,8 @@ uv run --no-sync pytest tests/test_sdk_command_recovery.py
 
 The suite checks lost replies, restarts before acceptance, blocked dispatch
 and recovery of both arms by the original ID without new motion. It uses
-SQLite by default. To exercise a TLS Postgres test database initialized with
-the hosted history schema, run the two-arm test with `RUA_HISTORY_DATABASE_URL`
-and a temporary `RUA_HISTORY_NAMESPACE`.
+SQLite by default. For [PostgreSQL history](recording.md#postgres-run-history),
+use a disposable database and a temporary namespace.
 
 ## Generated contracts and SDKs
 

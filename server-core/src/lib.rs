@@ -1,3 +1,4 @@
+pub mod postgres;
 pub mod runtime;
 #[cfg(feature = "http")]
 pub mod server_api;
