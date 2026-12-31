@@ -738,7 +738,9 @@ async fn local_server_waits_for_an_independent_controller() -> anyhow::Result<()
     let directory = temporary.path();
     let example = root.join("examples/rotary_joint");
     let database = rotary_joint_database(directory, &example)?;
-    let mut server = server_command(&root, directory, &database)
+    // WHY: A controller started elsewhere must resolve the server's relative work paths.
+    let mut server = server_command(&root, Path::new("."), &database)
+        .current_dir(directory)
         .arg("--config")
         .arg(example.join("server.json"))
         .spawn()?;
