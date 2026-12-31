@@ -38,6 +38,7 @@ export function openaiUsage(response: Response): TokenUsage | null {
 }
 
 export function openaiTurn(response: Response): ModelTurn | ModelRefusal {
+  const usage = openaiUsage(response);
   if (
     response.status === "failed" ||
     response.status === "incomplete" ||
@@ -46,9 +47,9 @@ export function openaiTurn(response: Response): ModelTurn | ModelRefusal {
     const detail = response.incomplete_details ?? response.error;
     throw new ProviderResponseError(
       `OpenAI response ${response.status}: ${JSON.stringify(detail)}`,
+      usage,
     );
   }
-  const usage = openaiUsage(response);
   const toolCalls = response.output.flatMap((item) =>
     item.type === "function_call"
       ? [

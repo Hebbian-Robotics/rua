@@ -46,6 +46,7 @@ export function geminiTurn(
   )
     throw new ProviderResponseError(
       `Gemini interaction failed: ${response.status}: ${JSON.stringify(response.errors ?? response.usage)}`,
+      usage,
     );
   const toolCalls = [];
   const reasoningSummaries: string[] = [];

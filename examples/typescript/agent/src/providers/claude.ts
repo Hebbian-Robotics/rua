@@ -34,11 +34,12 @@ export function claudeUsage(response: BetaMessage): TokenUsage {
 }
 
 export function claudeTurn(response: BetaMessage): ModelTurn | ModelRefusal {
+  const usage = claudeUsage(response);
   if (response.stop_reason === "schema_enforcement_failed")
     throw new ProviderResponseError(
       "Claude response failed schema enforcement",
+      usage,
     );
-  const usage = claudeUsage(response);
   if (response.stop_reason === "refusal") return { kind: "refusal", usage };
   return {
     kind: "turn",

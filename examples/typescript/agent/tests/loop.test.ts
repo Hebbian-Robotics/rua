@@ -814,11 +814,16 @@ test("a refusal ends the run with the provider named", async () => {
   expect(span?.status.message).toBe("The model declined the task");
 });
 
-test("a provider error ends the agent task", async () => {
+test("a provider error ends the task and counts the failed response", async () => {
   const providerError = new ProviderResponseError(
     "Claude response failed schema enforcement",
+    turn().usage,
   );
   const { result } = await runLoop([providerError]);
+  expect(server.commands).toHaveLength(0);
+  expect(server.eventsOfType("run_finished")[0]).toMatchObject({
+    usage: { turns: 1, input_tokens: 10, output_tokens: 5 },
+  });
   expect(result).toBe(
     `Model provider error; loop stopped: ${providerError.message}`,
   );
