@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
+use hebbian_rua_core::postgres::AdvisoryLock;
 use server_access::Credentials;
 use sqlx_core::{connection::Connection as _, query_scalar::query_scalar};
 use sqlx_postgres::PgConnection;
@@ -258,7 +259,9 @@ impl JournalLock {
                             "SELECT pg_try_advisory_lock(hashtextextended('rua/viewer-grants/' || $1, 0))",
                         )
                         .bind(policy.namespace()),
-                        None => query_scalar::<_, bool>("SELECT pg_try_advisory_lock(1953853696, 2)"),
+                        None => query_scalar::<_, bool>("SELECT pg_try_advisory_lock($1, $2)")
+                            .bind(AdvisoryLock::NAMESPACE)
+                            .bind(AdvisoryLock::CameraViewerGrants as i32),
                     };
                     let acquired = lock.fetch_one(&mut session).await?;
                     Ok((session, acquired))

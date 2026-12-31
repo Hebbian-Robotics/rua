@@ -177,7 +177,7 @@ pub(super) fn signed(time: Option<UnixNanos>) -> Result<Option<i64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::history::{HistorySources, test_submission};
+    use crate::runtime::history::{HistorySources, PostgresHistoryPool, test_submission};
     use crate::runtime::submissions::OperationId;
     use crate::runtime::{ClientAccount, ClientConnection, ClientIdentity, SessionOrigin};
     use hebbian_contracts::{HistoryQuery, JobProgram, SessionId};
@@ -569,14 +569,13 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "set RUA_HISTORY_TEST_DATABASE_URL to a disposable PostgreSQL database"]
+    #[ignore = "requires PostgreSQL"]
     async fn postgres_sessions_behave_like_local_sessions() -> Result<()> {
         async fn check_with_postgres(
             check: impl AsyncFn(OpenHistory<'_>) -> Result<()>,
         ) -> Result<()> {
-            let url = std::env::var("RUA_HISTORY_TEST_DATABASE_URL")?;
             let group: Arc<str> = Arc::from(uuid::Uuid::new_v4().to_string());
-            let pool = crate::runtime::PostgresHistoryPool::connect(&url).await?;
+            let pool = PostgresHistoryPool::for_test().await?;
             check(&|sources| {
                 Ok(JobHistory::open_postgres(
                     &pool,
@@ -595,16 +594,15 @@ mod tests {
     }
 
     async fn postgres_history_in_new_group() -> Result<JobHistory> {
-        let url = std::env::var("RUA_HISTORY_TEST_DATABASE_URL")?;
         Ok(JobHistory::open_postgres(
-            &crate::runtime::PostgresHistoryPool::connect(&url).await?,
+            &PostgresHistoryPool::for_test().await?,
             uuid::Uuid::new_v4().to_string().into(),
             HistorySources::none(),
         ))
     }
 
     #[tokio::test]
-    #[ignore = "set RUA_HISTORY_TEST_DATABASE_URL to a disposable PostgreSQL database"]
+    #[ignore = "requires PostgreSQL"]
     async fn postgres_sessions_list_clients_by_time_then_id_whatever_order_they_were_saved()
     -> Result<()> {
         let history = postgres_history_in_new_group().await?;
@@ -632,7 +630,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "set RUA_HISTORY_TEST_DATABASE_URL to a disposable PostgreSQL database"]
+    #[ignore = "requires PostgreSQL"]
     async fn postgres_sessions_with_the_same_id_stay_in_their_own_group() -> Result<()> {
         let groups = [
             (postgres_history_in_new_group().await?, "ours"),

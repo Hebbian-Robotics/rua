@@ -62,13 +62,11 @@ struct Server {
 
 impl Server {
     async fn start(command: &mut Command) -> Result<Self> {
-        // WHY: Each run gets a new home and working directory. The database
-        // and the static TLS/profile fixtures are the only shared resources.
-        let directory = tempfile::tempdir()?;
+        let isolated_home = tempfile::tempdir()?;
         let token = Uuid::new_v4().to_string();
         let mut process = command
-            .current_dir(directory.path())
-            .env("HOME", directory.path())
+            .current_dir(isolated_home.path())
+            .env("HOME", isolated_home.path())
             .env("RUA_MANAGEMENT_TOKEN", &token)
             .spawn()?;
         let mut lines =
@@ -82,7 +80,7 @@ impl Server {
         Ok(Self {
             process,
             api: RuaApi::open(&origin, Some(&token))?,
-            _directory: directory,
+            _directory: isolated_home,
         })
     }
 

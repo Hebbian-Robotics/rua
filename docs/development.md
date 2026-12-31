@@ -198,8 +198,7 @@ uv run --no-sync pytest tests/test_sdk_command_recovery.py
 The suite checks lost replies, restarts before acceptance, blocked dispatch
 and recovery of both arms by the original ID without new motion. It uses
 SQLite by default. For [PostgreSQL history](recording.md#postgres-run-history),
-run the two-arm test with `RUA_HISTORY_DATABASE_URL` and a temporary
-`RUA_HISTORY_NAMESPACE`.
+use a disposable database and a temporary namespace.
 
 ## Generated contracts and SDKs
 

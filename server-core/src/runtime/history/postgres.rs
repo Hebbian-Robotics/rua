@@ -18,6 +18,7 @@ use super::{
     RobotId, SEARCH_FETCH_LIMIT, SEARCH_LIMIT, SearchRows, SessionId, TaskSearchRow, UnixNanos,
     event_payload, resolve_interrupted_run, resolve_interrupted_submission, search_matches,
 };
+use crate::postgres::{AdvisoryLock, connection_options};
 
 mod sessions;
 
@@ -47,9 +48,8 @@ pub(super) enum ReservationState {
     Unconfirmed,
 }
 
-// INVARIANT: One connection budget for all robot histories served by a server.
 #[derive(Clone)]
-pub struct PostgresHistoryPool(PgPool);
+pub struct PostgresHistoryPool(pub(super) PgPool);
 
 const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -74,12 +74,16 @@ impl std::ops::DerefMut for HistoryConnection<'_> {
 }
 
 impl PostgresHistoryPool {
+    #[cfg(test)]
+    pub(super) async fn for_test() -> Result<Self> {
+        let url = std::env::var("RUA_HISTORY_TEST_DATABASE_URL")?;
+        Self::connect(&url).await
+    }
+
     pub async fn connect(database_url: &str) -> Result<Self> {
-        // INVARIANT: The Postgres driver gets its TLS backend from sqlx-core.
-        // Detect a build without it before creating the lazy pool.
         sqlx_core::net::tls::error_if_unavailable()
             .context("Postgres history requires a TLS-enabled driver")?;
-        let options = crate::postgres::connection_options(database_url)?;
+        let options = connection_options(database_url)?;
         let pool = PgPoolOptions::new()
             .max_connections(24)
             .acquire_slow_threshold(Duration::from_millis(250))
@@ -95,12 +99,10 @@ impl PostgresHistoryPool {
 
 async fn initialize_schema(pool: &PgPool) -> Result<()> {
     let mut transaction = pool.begin().await?;
-    query("SELECT pg_advisory_xact_lock(1953853696, 2)")
-        .execute(&mut *transaction)
+    AdvisoryLock::HistorySchema
+        .acquire_until_commit(&mut transaction)
         .await?;
-    // WHY: A provisioned database can grant the server access to history
-    // without granting it permission to create tables or indexes.
-    let provisioned = query_scalar::<_, bool>(
+    let history_tables_exist = query_scalar::<_, bool>(
         "SELECT to_regclass('rua_history.job_submissions') IS NOT NULL
             AND to_regclass('rua_history.job_events') IS NOT NULL
             AND to_regclass('rua_history.agent_events') IS NOT NULL
@@ -109,7 +111,7 @@ async fn initialize_schema(pool: &PgPool) -> Result<()> {
     )
     .fetch_one(&mut *transaction)
     .await?;
-    if !provisioned {
+    if !history_tables_exist {
         raw_sql(include_str!("schema.sql"))
             .execute(&mut *transaction)
             .await
@@ -656,10 +658,9 @@ fn now() -> Result<i64> {
 }
 
 #[tokio::test]
-#[ignore = "set RUA_HISTORY_TEST_DATABASE_URL to a disposable PostgreSQL database"]
+#[ignore = "requires PostgreSQL"]
 async fn saturated_group_leaves_connections_for_other_groups() -> Result<()> {
-    let pool =
-        PostgresHistoryPool::connect(&std::env::var("RUA_HISTORY_TEST_DATABASE_URL")?).await?;
+    let pool = PostgresHistoryPool::for_test().await?;
     let busy = PostgresHistory::new(&pool, "busy".into());
     let another_handle = busy.clone();
     let other = PostgresHistory::new(&pool, "other".into());

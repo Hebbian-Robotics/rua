@@ -2,6 +2,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use hebbian_rua_core::postgres::{AdvisoryLock, connection_options};
 use sqlx_core::{query::query, raw_sql::raw_sql, transaction::Transaction};
 use sqlx_postgres::{PgPool, PgPoolOptions, Postgres};
 use tokio::runtime::Runtime;
@@ -32,7 +33,7 @@ pub fn pool(url: &str, limit: u32) -> Result<PgPool> {
         .idle_timeout(Duration::from_secs(60))
         .acquire_slow_threshold(Duration::from_millis(250))
         .acquire_timeout(Duration::from_secs(4))
-        .connect_lazy_with(hebbian_rua_core::postgres::connection_options(url)?))
+        .connect_lazy_with(connection_options(url)?))
 }
 
 pub(crate) fn wait<T>(future: impl Future<Output = Result<T, sqlx_core::Error>>) -> Result<T> {
@@ -47,8 +48,6 @@ pub(crate) fn wait_for<T>(future: impl Future<Output = Result<T>>) -> Result<T> 
     })
 }
 
-// INVARIANT: Serialize read-modify-write operations across all server processes,
-// including initial schema creation, just as SQLite BEGIN IMMEDIATE does.
 pub(super) fn begin(
     pool: &PgPool,
     write: bool,
@@ -57,8 +56,8 @@ pub(super) fn begin(
     wait_for(async {
         let mut transaction = pool.begin().await?;
         if write {
-            query("SELECT pg_advisory_xact_lock(1953853696, 1)")
-                .execute(&mut *transaction)
+            AdvisoryLock::ServerWrite
+                .acquire_until_commit(&mut transaction)
                 .await?;
         } else {
             query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
