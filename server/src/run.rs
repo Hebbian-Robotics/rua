@@ -554,7 +554,7 @@ pub(crate) fn run_supervised(
     };
     let shutdown_requested = shutdown_flag()?;
     let crate::ServerExtensions {
-        workspace_catalog,
+        workspace_storage,
         workspace_identity,
         recording_archive,
         ..
@@ -584,7 +584,7 @@ pub(crate) fn run_supervised(
                 allow_unauthenticated,
                 database,
                 require_controller_membership,
-                workspace_catalog,
+                workspace_catalog: workspace_storage.map(|storage| storage.catalog),
                 workspace_identity,
                 recording_archive,
             },

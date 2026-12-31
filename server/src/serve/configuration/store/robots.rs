@@ -81,7 +81,7 @@ fn record_composition(
         if assigned.is_none() && current.composition_sha256.as_deref() == Some(sha256.as_str()) {
             return Ok(current);
         }
-        // WHY: A legacy record with no composition already identifies this
+        // WHY: An assignment without a composition already identifies this
         // robot, just like one that still needs its board identified.
         if assigned.is_none()
             && current
@@ -138,14 +138,12 @@ impl Store {
     ) -> Result<RobotRecord> {
         let sha256 = composition_sha256(composition)?;
         self.database.write(|connection| {
-            if self.database.namespace().is_some() {
+            if let Some(policy) = self.database.inventory_policy() {
                 // WHY: Inventory operators can regroup controllers independently
                 // of the server. Lock their assignment before reading the ID.
-                connection.query_row(
-                    "SELECT rua_inventory.lock_robot($1)",
-                    params![controller],
-                    |_| Ok(()),
-                )?;
+                connection.with_postgres(async |transaction| {
+                    policy.lock_robot(transaction, controller).await
+                })?;
             }
             record_composition(connection, controller, composition, sha256)
         })

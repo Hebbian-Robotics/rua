@@ -3,7 +3,7 @@ use hebbian_contracts::{
     CameraId, CameraRecord, CameraRevision, ConfigurationRevision, GroupConfiguration,
 };
 
-use crate::database::{Connection, Database, PostgresScope, params, postgres};
+use crate::database::{Connection, Database, PostgresScope, params};
 
 mod approvals;
 mod controllers;
@@ -44,40 +44,39 @@ impl From<Database> for Store {
 }
 
 impl Store {
-    pub(super) fn open() -> Result<Self> {
-        ensure!(
-            std::env::var_os("RUA_CONFIGURATION_DIRECTORY").is_none(),
-            "File-based controller storage was removed. Provision controllers in the database with rua operator controllers apply"
-        );
-        ensure!(
-            std::env::var_os("RUA_WORKSPACE_DATABASE").is_none(),
-            "Replace RUA_WORKSPACE_DATABASE with RUA_DATABASE_URL=sqlite:///absolute/path pointing to the same database"
-        );
-        let url = std::env::var_os("RUA_CONFIGURATION_DATABASE_URL");
-        let namespace = std::env::var_os("RUA_CONFIGURATION_NAMESPACE");
-        if url.is_none() && namespace.is_none() {
-            return Ok(Database::configured()?.into());
+    pub(super) fn open(extensions: &crate::ServerExtensions) -> Result<Self> {
+        // INVARIANT: An unsupported storage selection must never open a different fleet.
+        for setting in ["RUA_CONFIGURATION_DIRECTORY", "RUA_WORKSPACE_DATABASE"] {
+            ensure!(
+                std::env::var_os(setting).is_none(),
+                "Unsupported storage setting {setting}"
+            );
+        }
+        if let Some(storage) = extensions.workspace_storage
+            && let Some(inventory) = (storage.inventory)()?
+        {
+            ensure!(
+                std::env::var_os("RUA_DATABASE_URL").is_none(),
+                "Unset RUA_DATABASE_URL when supplying your own inventory"
+            );
+            return Ok(Database::scoped_postgres(
+                inventory.pool,
+                PostgresScope::Inventory(inventory.policy),
+            )
+            .into());
         }
         ensure!(
-            std::env::var_os("RUA_DATABASE_URL").is_none(),
-            "RUA_DATABASE_URL cannot be combined with a configuration authority"
+            std::env::var_os("RUA_CONFIGURATION_DATABASE_URL").is_none()
+                && std::env::var_os("RUA_CONFIGURATION_NAMESPACE").is_none(),
+            "RUA_CONFIGURATION_DATABASE_URL and RUA_CONFIGURATION_NAMESPACE require an inventory extension"
         );
-        let url = url.context("Configuration namespace requires RUA_CONFIGURATION_DATABASE_URL")?;
-        let namespace = namespace
-            .and_then(|value| value.into_string().ok())
-            .filter(|value| !value.trim().is_empty())
-            .context("A configuration authority requires RUA_CONFIGURATION_NAMESPACE")?;
-        let pool = postgres::pool(
-            url.to_str().context("Invalid configuration database URL")?,
-            2,
-        )?;
-        Ok(Database::scoped_postgres(pool, namespace, PostgresScope::Inventory).into())
+        Ok(Database::configured()?.into())
     }
 
     // INVARIANT: The inventory login has no general workspace privileges.
     pub(super) fn workspace_database(&self) -> Option<Database> {
         self.database
-            .namespace()
+            .inventory_policy()
             .is_none()
             .then(|| self.database.clone())
     }
@@ -106,7 +105,7 @@ impl Store {
         initial: &GroupConfiguration,
     ) -> Result<ConfigurationRevision> {
         // WHY: Only a provisioning authority may create its initial group revision.
-        if self.database.namespace().is_some() {
+        if self.database.inventory_policy().is_some() {
             return self.read(group);
         }
         self.database.write(|connection| {

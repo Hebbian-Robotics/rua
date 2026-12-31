@@ -1,22 +1,13 @@
 use anyhow::Result;
-use hebbian_contracts::{CameraRecord, ControllerProvisioning, GroupConfiguration};
 
 use super::{ConfigurationDenial, Store};
-use crate::database::{Connection, params};
+use crate::database::Connection;
+pub(super) use crate::inventory::Change;
+use crate::inventory::InventoryPolicy;
 
 pub(super) struct Approval<'a> {
-    namespace: &'a str,
+    policy: &'a dyn InventoryPolicy,
     proof: &'a str,
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum Change<'a> {
-    CommitGroup(&'a GroupConfiguration),
-    VerifyGroup,
-    CommitCamera(&'a CameraRecord),
-    CommitController(&'a ControllerProvisioning),
-    ConfirmController(&'a ControllerProvisioning),
-    RetireController,
 }
 
 impl Store {
@@ -25,9 +16,9 @@ impl Store {
         operator_proof: Option<&str>,
         operation: impl FnOnce(&Connection<'_>, Option<Approval<'_>>) -> Result<T>,
     ) -> Result<T> {
-        let approval = match self.database.namespace() {
-            Some(namespace) => Some(Approval {
-                namespace,
+        let approval = match self.database.inventory_policy() {
+            Some(policy) => Some(Approval {
+                policy,
                 proof: operator_proof.ok_or(ConfigurationDenial::Forbidden)?,
             }),
             None => None,
@@ -39,9 +30,6 @@ impl Store {
 }
 
 impl Approval<'_> {
-    // INVARIANT: Only the authority can apply an approved change. It rechecks
-    // the revision under lock and consumes the proof even on identical edits.
-    // Named arguments prevent a match on an old operator-name signature.
     pub(super) fn apply<T: serde::de::DeserializeOwned>(
         self,
         connection: &Connection<'_>,
@@ -49,46 +37,12 @@ impl Approval<'_> {
         expected: u64,
         change: Change<'_>,
     ) -> Result<T> {
-        let (statement, document) = match change {
-            Change::CommitGroup(configuration) => (
-                "SELECT rua_configuration.commit_group($1, $2, $3, $4::text::jsonb, p_proof => $5)::text",
-                Some(serde_json::to_string(configuration)?),
-            ),
-            Change::VerifyGroup => (
-                "SELECT rua_configuration.verify_group($1, $2, $3, p_proof => $4)::text",
-                None,
-            ),
-            Change::CommitCamera(camera) => (
-                "SELECT rua_configuration.commit_camera($1, $2, $3, $4::text::jsonb, p_proof => $5)::text",
-                Some(serde_json::to_string(camera)?),
-            ),
-            Change::CommitController(provisioning) => (
-                "SELECT rua_configuration.commit_controller($1, $2, $3, $4::text::jsonb, p_proof => $5)::text",
-                Some(serde_json::to_string(provisioning)?),
-            ),
-            Change::ConfirmController(provisioning) => (
-                "SELECT rua_configuration.confirm_controller($1, $2, $3, $4::text::jsonb, p_proof => $5)::text",
-                Some(serde_json::to_string(provisioning)?),
-            ),
-            Change::RetireController => (
-                "SELECT rua_configuration.retire_controller($1, $2, $3, p_proof => $4)::text",
-                None,
-            ),
-        };
-        let revision = i64::try_from(expected)?;
-        let serialized: String = match document {
-            Some(document) => connection.query_row(
-                statement,
-                params![self.namespace, target, revision, document, self.proof],
-                |row| row.get(0),
-            )?,
-            None => connection.query_row(
-                statement,
-                params![self.namespace, target, revision, self.proof],
-                |row| row.get(0),
-            )?,
-        };
-        Ok(serde_json::from_str(&serialized)?)
+        let approved = connection.with_postgres(async |transaction| {
+            self.policy
+                .approve(transaction, target, expected, self.proof, change)
+                .await
+        })?;
+        Ok(serde_json::from_value(approved)?)
     }
 }
 

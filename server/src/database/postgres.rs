@@ -6,7 +6,7 @@ use sqlx_core::{query::query, raw_sql::raw_sql, transaction::Transaction};
 use sqlx_postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgSslMode, Postgres};
 use tokio::runtime::Runtime;
 
-use super::{Database, Deployment, PostgresScope, SCHEMA};
+use super::{Database, PostgresScope, SCHEMA};
 
 // WHY: The server's fleet supervisor and database workers are synchronous.
 // Keep pooled connection IO alive across both sets of callers.
@@ -36,11 +36,14 @@ pub fn pool(url: &str, limit: u32) -> Result<PgPool> {
 }
 
 pub(crate) fn wait<T>(future: impl Future<Output = Result<T, sqlx_core::Error>>) -> Result<T> {
+    wait_for(async { Ok(future.await?) })
+}
+
+pub(crate) fn wait_for<T>(future: impl Future<Output = Result<T>>) -> Result<T> {
     runtime()?.block_on(async {
         tokio::time::timeout(Duration::from_secs(12), future)
             .await
             .context("PostgreSQL operation timed out")?
-            .map_err(Into::into)
     })
 }
 
@@ -66,9 +69,9 @@ fn options(url: &str) -> Result<PgConnectOptions> {
 pub(super) fn begin(
     pool: &PgPool,
     write: bool,
-    deployment: Option<&Deployment>,
+    scope: Option<&PostgresScope>,
 ) -> Result<Transaction<'static, Postgres>> {
-    wait(async {
+    wait_for(async {
         let mut transaction = pool.begin().await?;
         if write {
             query("SELECT pg_advisory_xact_lock(1953853696, 1)")
@@ -79,29 +82,14 @@ pub(super) fn begin(
                 .execute(&mut *transaction)
                 .await?;
         }
-        // INVARIANT: Never inherit a namespace or search path from the previous
-        // borrower of a pooled session. The database checks the login as well.
-        if let Some(deployment) = deployment {
-            query("SELECT set_config('rua.namespace', $1, true)")
-                .bind(&deployment.namespace)
-                .execute(&mut *transaction)
-                .await?;
-            let (schema, authorize) = match deployment.scope {
-                PostgresScope::Catalog(_) => (
-                    "SET LOCAL search_path TO rua_catalog, pg_temp",
-                    "SELECT rua_catalog.namespace()",
-                ),
-                PostgresScope::Inventory => (
-                    "SET LOCAL search_path TO rua_inventory, pg_temp",
-                    "SELECT rua_inventory.namespace()",
-                ),
-            };
-            query(schema).execute(&mut *transaction).await?;
-            query(authorize).execute(&mut *transaction).await?;
-        } else {
-            query("SET LOCAL search_path TO rua_server, pg_temp")
-                .execute(&mut *transaction)
-                .await?;
+        match scope {
+            Some(PostgresScope::Catalog(policy)) => policy.begin(&mut transaction).await?,
+            Some(PostgresScope::Inventory(policy)) => policy.begin(&mut transaction).await?,
+            None => {
+                query("SET LOCAL search_path TO rua_server, pg_temp")
+                    .execute(&mut *transaction)
+                    .await?;
+            }
         }
         Ok(transaction)
     })
@@ -115,10 +103,7 @@ impl Database {
         wait(raw_sql(SCHEMA).execute(&mut *transaction))?;
         wait(transaction.commit())?;
         Ok(Self::Postgres(std::sync::Arc::new(
-            super::PostgresDatabase {
-                pool,
-                deployment: None,
-            },
+            super::PostgresDatabase { pool, scope: None },
         )))
     }
 }

@@ -655,8 +655,7 @@ fn grouped_media_room(
     format!("rua-{}", hex::encode(digest.finalize()))
 }
 
-// INVARIANT: These storage paths predate the one-robot-per-API model and must not
-// change, or hosted robots lose their data.
+// INVARIANT: Reopening a robot must resolve to the same recordings and traces.
 pub(super) struct RobotStorageRoots {
     recordings: PathBuf,
     pub(super) default_traces: PathBuf,

@@ -29,7 +29,7 @@ pub(super) fn identities_changed(
 ) -> Result<bool> {
     // INVARIANT: An inventory authority publishes its own current robot IDs.
     // Missing rows can mean revocation, so never replace them on discovery.
-    if controllers.is_empty() || database.external_inventory() {
+    if controllers.is_empty() || database.has_authority() {
         return Ok(false);
     }
     let known = known_robots(database)?;
@@ -87,13 +87,6 @@ pub(super) fn ensure_identities(
     Ok(())
 }
 
-#[derive(Clone)]
-struct Assignment {
-    id: String,
-    name: String,
-    workspace_id: String,
-}
-
 pub(super) fn read_assignments(
     database: &Connection,
     controllers: &[ControllerDescriptor],
@@ -101,45 +94,51 @@ pub(super) fn read_assignments(
     if controllers.is_empty() {
         return Ok(Vec::new());
     }
-    // WHY: An inventory can bind a physical arm to a different role on
-    // each controller. Otherwise the role itself identifies the arm.
-    let external = database.external_inventory();
-    let projection = if external {
-        "SELECT controller_id, server_arm, arm_id, name, workspace_id FROM catalog_control_groups"
-    } else {
-        "SELECT CAST(NULL AS TEXT) AS controller_id, arm_id AS role, arm_id, arm_id AS name,
-                workspace_id FROM arm_assignments"
-    };
-    let bindings = database
-        .query_all(projection, params![], |row| {
-            Ok((
-                (row.get::<Option<String>>(0)?, row.get::<String>(1)?),
-                Assignment {
-                    id: row.get(2)?,
-                    name: row.get(3)?,
-                    workspace_id: row.get(4)?,
-                },
-            ))
-        })?
+    if let Some(policy) = database.workspace_policy() {
+        // INVARIANT: Only explicit bindings to a currently served role can
+        // expose a control group from the inventory.
+        let bindings =
+            database.with_postgres(async |transaction| policy.control_groups(transaction).await)?;
+        let mut by_role = bindings
+            .into_iter()
+            .map(|binding| {
+                (
+                    (
+                        binding.controller_id.clone(),
+                        binding.server_control_group.clone(),
+                    ),
+                    binding,
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let mut assignments = Vec::new();
+        for controller in controllers {
+            for role in &controller.control_group_ids {
+                if let Some(binding) = by_role.remove(&(controller.id.clone(), role.clone())) {
+                    assignments.push(binding);
+                }
+            }
+        }
+        return Ok(assignments);
+    }
+    let workspaces = database
+        .query_all(
+            "SELECT arm_id, workspace_id FROM arm_assignments",
+            params![],
+            |row| Ok((row.get::<String>(0)?, row.get::<String>(1)?)),
+        )?
         .into_iter()
         .collect::<BTreeMap<_, _>>();
     let mut assignments = Vec::new();
     for controller in controllers {
         for role in &controller.control_group_ids {
-            let key = (external.then(|| controller.id.clone()), role.clone());
-            let assignment = match bindings.get(&key) {
-                Some(binding) => binding.clone(),
-                None if external => continue,
-                None => Assignment {
-                    id: role.clone(),
-                    name: role.clone(),
-                    workspace_id: DEFAULT_WORKSPACE.to_string(),
-                },
-            };
             assignments.push(CatalogControlGroup {
-                id: assignment.id,
-                name: assignment.name,
-                workspace_id: assignment.workspace_id,
+                id: role.clone(),
+                name: role.clone(),
+                workspace_id: workspaces
+                    .get(role)
+                    .cloned()
+                    .unwrap_or_else(|| DEFAULT_WORKSPACE.to_string()),
                 controller_id: controller.id.clone(),
                 server_control_group: role.clone(),
             });
@@ -148,51 +147,37 @@ pub(super) fn read_assignments(
     Ok(assignments)
 }
 
-pub(super) fn read_identities(
+fn controller_identities(
     database: &Connection,
-    actor: &Actor,
     controllers: &[ControllerDescriptor],
     view: &CatalogView,
 ) -> Result<Vec<RobotIdentity>> {
-    let external = database.external_inventory();
-    let projection = if external {
-        "SELECT id, controller_id, workspace_id, location_name FROM catalog_robots"
-    } else {
+    let rows = database.query_all(
         "SELECT r.id, r.controller_id, e.workspace_id, e.name FROM workspace_robots r
-         LEFT JOIN robot_enrollments e ON r.controller_id = e.controller_id"
-    };
-    let robots = database.query_all(projection, params![], |row| {
-        Ok((
-            row.get::<String>(0)?,
-            row.get::<String>(1)?,
-            row.get::<Option<String>>(2)?,
-            row.get::<Option<String>>(3)?,
-        ))
-    })?;
-    if robots.is_empty() {
-        return Ok(Vec::new());
-    }
-    let (issuer, subject) = actor.principal().unwrap_or_default();
-    let mut aliases: BTreeMap<(String, String), String> = database.query_all(
-        "SELECT workspace_id, robot_id, alias FROM robot_aliases WHERE issuer = $1 AND subject = $2",
-        params![issuer, subject],
-        |row| Ok(((row.get(0)?, row.get(1)?), row.get(2)?)),
-    )?.into_iter().collect();
+         LEFT JOIN robot_enrollments e ON r.controller_id = e.controller_id",
+        params![],
+        |row| {
+            Ok((
+                row.get::<String>(0)?,
+                row.get::<String>(1)?,
+                row.get::<Option<String>>(2)?,
+                row.get::<Option<String>>(3)?,
+            ))
+        },
+    )?;
     let mut identities = Vec::new();
-    for (id, controller_id, label_workspace, location_name) in robots {
+    for (id, controller_id, label_workspace, location_name) in rows {
         // INVARIANT: An enrollment records the original workspace. A move must
         // neither grant that team access nor disclose its location label.
-        let workspace = if external {
-            label_workspace.as_deref()
-        } else {
-            controllers
-                .iter()
-                .find(|controller| controller.id == controller_id)
-                .and_then(|controller| view.controller_workspace(controller))
+        let Some(workspace) = controllers
+            .iter()
+            .find(|controller| controller.id == controller_id)
+            .and_then(|controller| view.controller_workspace(controller))
+        else {
+            continue;
         };
-        let Some(workspace) = workspace else { continue };
         identities.push(RobotIdentity {
-            alias: aliases.remove(&(workspace.to_owned(), id.clone())),
+            alias: None,
             location_name: location_name.filter(|_| label_workspace.as_deref() == Some(workspace)),
             workspace_id: workspace.to_owned(),
             controller_id,
@@ -200,4 +185,33 @@ pub(super) fn read_identities(
         });
     }
     Ok(identities)
+}
+
+pub(super) fn read_identities(
+    database: &Connection,
+    actor: &Actor,
+    controllers: &[ControllerDescriptor],
+    view: &CatalogView,
+) -> Result<Vec<RobotIdentity>> {
+    let mut robots = match database.workspace_policy() {
+        Some(policy) => {
+            database.with_postgres(async |transaction| policy.robots(transaction).await)?
+        }
+        None => controller_identities(database, controllers, view)?,
+    };
+    if robots.is_empty() {
+        return Ok(robots);
+    }
+    let (issuer, subject) = actor.principal().unwrap_or_default();
+    let aliases = database.query_all(
+        "SELECT workspace_id, robot_id, alias FROM robot_aliases WHERE issuer = $1 AND subject = $2",
+        params![issuer, subject],
+        |row| Ok(((row.get::<String>(0)?, row.get::<String>(1)?), row.get::<String>(2)?)),
+    )?.into_iter().collect::<BTreeMap<_, _>>();
+    for robot in &mut robots {
+        robot.alias = aliases
+            .get(&(robot.workspace_id.clone(), robot.id.clone()))
+            .cloned();
+    }
+    Ok(robots)
 }

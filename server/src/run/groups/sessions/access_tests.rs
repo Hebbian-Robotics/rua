@@ -53,6 +53,10 @@ impl WorkspaceCatalog for OpeningHours {
         unreachable!()
     }
 
+    fn can_assign(&self, _: &Actor) -> bool {
+        unreachable!()
+    }
+
     async fn view(&self, _: &Actor, _: &[ControllerDescriptor]) -> anyhow::Result<CatalogView> {
         unreachable!()
     }

@@ -156,10 +156,9 @@ pub(super) fn configured_catalog(
     factory: Option<WorkspaceCatalogFactory>,
     database: Option<WorkspaceDatabase>,
 ) -> Result<WorkspaceStores> {
-    let (catalog, builtin_database): (Arc<dyn WorkspaceCatalog>, _) = if let Some(factory) = factory
-    {
+    let catalog: Arc<dyn WorkspaceCatalog> = if let Some(factory) = factory {
         let identity = access.identity().map(WorkspaceIdentityProvider::kind);
-        (factory(identity)?, None)
+        factory(identity)?
     } else {
         // INVARIANT: A server without a catalog extension must never activate a different authorization store.
         match std::env::var("RUA_WORKSPACE_CATALOG").as_deref() {
@@ -170,12 +169,11 @@ pub(super) fn configured_catalog(
             Some(database) => database,
             None => WorkspaceDatabase::configured()?,
         };
-        (Arc::new(database.clone()), Some(database))
+        Arc::new(database)
     };
     Ok(WorkspaceStores {
         tokens: catalog.account_tokens(),
         catalog,
-        builtin_database,
     })
 }
 
@@ -184,7 +182,6 @@ const DEFAULT_WORKSPACE: Uuid = Uuid::from_u128(0xfaef_996c_61c5_41f2_a47c_a075_
 pub(super) struct WorkspaceStores {
     pub(super) catalog: Arc<dyn WorkspaceCatalog>,
     tokens: Arc<dyn AccountTokenStore>,
-    pub(super) builtin_database: Option<WorkspaceDatabase>,
 }
 
 #[derive(Clone)]
@@ -192,7 +189,6 @@ struct Workspaces {
     directory: Directory,
     tokens: Arc<dyn AccountTokenStore>,
     catalog: Arc<dyn WorkspaceCatalog>,
-    builtin_database: Option<WorkspaceDatabase>,
     event_sessions: Arc<session_limits::SessionLimits>,
     connection_sessions: Arc<session_limits::SessionLimits>,
     download_sessions: Arc<session_limits::SessionLimits>,
@@ -285,7 +281,6 @@ fn state(
         directory,
         tokens: stores.tokens,
         catalog: stores.catalog,
-        builtin_database: stores.builtin_database,
         event_sessions: limited(limits.event_streams),
         connection_sessions: limited(limits.robot_connections),
         download_sessions: limited(limits.downloads),
@@ -467,7 +462,9 @@ async fn create_workspace(
     actor: Actor,
     input: CreateWorkspaceRequest,
 ) -> Response {
-    if matches!(actor, Actor::ConnectedApp { .. }) || !state.catalog.can_create(&actor) {
+    if matches!(actor, Actor::ApiToken { .. } | Actor::ConnectedApp { .. })
+        || !state.catalog.can_create(&actor)
+    {
         return participant_error(
             StatusCode::FORBIDDEN,
             "Your account cannot create a workspace",
@@ -557,9 +554,7 @@ impl CatalogView {
 }
 
 fn assignment_forbidden() -> CatalogWriteError {
-    CatalogWriteError::Forbidden(
-        "An instance operator or signed-in inventory organizer must assign the control group",
-    )
+    CatalogWriteError::Forbidden("You do not have permission to assign this control group")
 }
 
 async fn assign(
@@ -568,14 +563,9 @@ async fn assign(
     Path(workspace): Path<Uuid>,
     Json(input): Json<AssignWorkspaceControlGroupRequest>,
 ) -> Response {
-    // INVARIANT: Only a signed-in account may ask an external inventory
-    // service to authorize an assignment in the same transaction as the write.
-    let may_assign = match actor {
-        Actor::Account { .. } => true,
-        Actor::Local => state.builtin_database.is_some(),
-        Actor::ApiToken { .. } | Actor::ConnectedApp { .. } => false,
-    };
-    if !may_assign {
+    if matches!(actor, Actor::ApiToken { .. } | Actor::ConnectedApp { .. })
+        || !state.catalog.can_assign(&actor)
+    {
         return assignment_forbidden().into_response();
     }
     let controllers = state.directory.workspace_topology();

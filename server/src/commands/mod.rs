@@ -88,7 +88,7 @@ pub(crate) enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         arguments: Vec<OsString>,
     },
-    /// List control groups assigned to a hosted workspace.
+    /// List control groups assigned to a workspace.
     #[command(disable_help_flag = true)]
     ControlGroups {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]

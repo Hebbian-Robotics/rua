@@ -19,6 +19,7 @@ pub mod controller_supervisor;
 mod controller_trace_shipping;
 mod controller_trace_upload;
 mod database;
+pub mod inventory;
 pub use database::postgres::pool as postgres_pool;
 mod host_identity;
 mod media;
@@ -41,5 +42,5 @@ pub mod web_types;
 mod entrypoint;
 pub mod workspace_catalog;
 pub use entrypoint::{
-    RecordingArchiveFactory, ServerExtensions, run_controller_cli, run_server_cli,
+    RecordingArchiveFactory, ServerExtensions, WorkspaceStorage, run_controller_cli, run_server_cli,
 };

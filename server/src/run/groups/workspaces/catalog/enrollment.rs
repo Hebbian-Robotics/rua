@@ -18,19 +18,10 @@ impl EnrollmentDatabase {
         operation: impl FnOnce(&Connection<'_>) -> Result<T>,
     ) -> Result<T> {
         self.database.write(|connection| {
-            if let Some(namespace) = self.database.namespace() {
-                // INVARIANT: The inventory login and deployment must match.
-                // The restricted views expose only the caller's eligible workspaces.
-                let (issuer, subject) = actor.and_then(Actor::principal).unwrap_or_default();
-                connection.query_row(
-                    "SELECT rua_enrollment.authorize($1, $2, $3)",
-                    params![namespace, issuer, subject],
-                    |_| Ok(()),
-                )?;
-                connection.execute(
-                    "SET LOCAL search_path TO rua_enrollment, pg_temp",
-                    params![],
-                )?;
+            if let Some(policy) = self.database.inventory_policy() {
+                connection.with_postgres(async |transaction| {
+                    policy.authorize_enrollment(transaction, actor).await
+                })?;
             }
             operation(connection)
         })

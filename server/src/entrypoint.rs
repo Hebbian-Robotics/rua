@@ -10,11 +10,17 @@ use crate::{commands, companion, media, run, serve, status, telemetry, tools};
 pub type RecordingArchiveFactory =
     Arc<dyn Fn(&str) -> anyhow::Result<recordings::RecordingArchive> + Send + Sync>;
 
+#[derive(Clone, Copy)]
+pub struct WorkspaceStorage {
+    pub catalog: WorkspaceCatalogFactory,
+    pub inventory: fn() -> anyhow::Result<Option<crate::inventory::PostgresInventory>>,
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct ServerExtensions {
     pub backends: &'static [crate::Backend],
     pub policies: &'static [&'static dyn crate::policy::PolicyDefinition],
-    pub workspace_catalog: Option<WorkspaceCatalogFactory>,
+    pub workspace_storage: Option<WorkspaceStorage>,
     pub workspace_identity: Option<WorkspaceIdentityFactory>,
     pub recording_archive: Option<fn() -> anyhow::Result<Option<RecordingArchiveFactory>>>,
 }
@@ -141,7 +147,9 @@ fn run_command(command: Command, extensions: ServerExtensions) -> anyhow::Result
         Command::Disable { config } => tools::disable_control_group(&config),
         Command::ProbeRobot { trace } => tools::probe_robot(&trace),
         Command::ReplayPolicy { trace } => tools::replay_policy(&trace),
-        Command::CheckSetup { arguments, web } => serve::check_setup(*arguments, web.settings()),
+        Command::CheckSetup { arguments, web } => {
+            serve::check_setup(*arguments, web.settings(), &extensions)
+        }
         Command::CheckConfig { config } => tools::check_config(&config),
         Command::Config {
             profile,
