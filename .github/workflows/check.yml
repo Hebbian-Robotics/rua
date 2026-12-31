@@ -244,6 +244,21 @@ jobs:
           if (( ${#packages[@]} )); then
             selection=("${packages[@]/#/--package=}")
           fi
+          if [[ "$RUNNER_OS" == Linux && ( -z "$RUST_PACKAGES" || " $RUST_PACKAGES " == *" hebbian-rua-server "* ) ]]; then
+            password=$(openssl rand -hex 24)
+            # Use the unmodified PostgreSQL 17 Alpine image and a fresh loopback port.
+            postgres=$(POSTGRES_PASSWORD="$password" docker run --detach --rm \
+              --env POSTGRES_PASSWORD --publish 127.0.0.1::5432 \
+              postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325)
+            trap 'docker stop "$postgres" >/dev/null' EXIT
+            for ((attempt=0; attempt<45; attempt++)); do
+              if docker exec "$postgres" pg_isready -q -h 127.0.0.1 -U postgres; then break; fi
+              sleep 1
+            done
+            docker exec "$postgres" pg_isready -h 127.0.0.1 -U postgres
+            address=$(docker port "$postgres" 5432/tcp)
+            export RUA_TEST_POSTGRES_URL="postgresql://postgres:$password@$address/postgres?sslmode=disable"
+          fi
           # Cargo releases its build lock while tests run. Keep the other
           # builds sequential so they share the cache without competing for it.
           (

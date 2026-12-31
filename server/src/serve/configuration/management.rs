@@ -33,6 +33,7 @@ pub(super) fn start(
     store: Store,
     provisioner: super::Provisioner,
     token: &std::ffi::OsStr,
+    enrollment: Option<crate::run::enrollment::EnrollmentPool>,
     arguments: &ServeArguments,
     capabilities: &MediaCapabilities,
     directory: &Path,
@@ -43,7 +44,21 @@ pub(super) fn start(
         token.len() >= 32 && token.as_encoded_bytes().iter().all(u8::is_ascii_graphic),
         "RUA_MANAGEMENT_TOKEN needs at least 32 bytes"
     );
+    if let Some(pool) = &enrollment {
+        for slot in &pool.slots {
+            let preview = slot.provisioning("enrollment-preview")?;
+            let groups = provisioner.preview_control_groups_without_claiming_resources(
+                "enrollment-preview",
+                &preview,
+            )?;
+            ensure!(
+                groups.iter().all(|group| group.config.backend.is_none()),
+                "Experimental enrollment accepts only stand-in profiles"
+            );
+        }
+    }
     let manager = Arc::new(GroupManager {
+        enrollment,
         groups: std::sync::RwLock::default(),
         store,
         provisioner,
@@ -61,6 +76,7 @@ pub(super) fn start(
         &arguments.http_address,
         capabilities,
         Some(manager.clone()),
+        manager.store.database(),
         extensions,
     );
     drop(manager);
@@ -114,6 +130,7 @@ struct ProvisionedGroup {
 }
 
 struct GroupManager {
+    enrollment: Option<crate::run::enrollment::EnrollmentPool>,
     // WHY: Controllers are admitted and released while the server runs.
     groups: std::sync::RwLock<BTreeMap<String, ProvisionedGroup>>,
     store: Store,
@@ -491,6 +508,10 @@ impl ControllerSource for GroupManager {
 }
 
 impl Management for GroupManager {
+    fn enrollment(&self) -> Option<&crate::run::enrollment::EnrollmentPool> {
+        self.enrollment.as_ref()
+    }
+
     fn list_controllers(&self) -> Result<ControllerFleet> {
         self.store.list_controllers()
     }

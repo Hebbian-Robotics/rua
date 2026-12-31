@@ -3,12 +3,9 @@ use std::path::PathBuf;
 
 #[derive(clap::Args)]
 pub(crate) struct ServeArguments {
-    /// JSON server configuration. Without controller records, discover a local device.
+    /// Static server settings. Set `RUA_DATABASE_URL` for PostgreSQL or a specific SQLite file.
     #[arg(long)]
     pub(crate) config: Option<PathBuf>,
-    /// Store each editable group revision locally. Set `RUA_MANAGEMENT_TOKEN` to enable management.
-    #[arg(long, env = "RUA_CONFIGURATION_DIRECTORY")]
-    pub(crate) configuration_directory: Option<PathBuf>,
     #[command(flatten)]
     pub(crate) selection: crate::controller_backend::discovery::SelectionArguments,
     /// Defaults to `$HEBBIAN_PROFILE_DIRECTORY`, else the installed or checkout

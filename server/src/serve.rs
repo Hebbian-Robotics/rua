@@ -2,7 +2,9 @@ mod archive;
 mod configuration;
 pub(crate) use configuration::controller_credential;
 
-pub(crate) use configuration::{ConfigurationDenial, check_setup};
+pub(crate) use configuration::{
+    ConfigurationDenial, check_setup, insert_controller, read_controller,
+};
 
 use std::collections::BTreeMap;
 use std::fs::{DirBuilder, File, OpenOptions, Permissions};

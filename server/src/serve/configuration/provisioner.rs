@@ -4,11 +4,12 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::controller_connection::PlantSelection;
+use crate::database::Database;
 use anyhow::{Context, ensure};
 use hebbian_contracts::{
     ControllerDeploymentMode, ControllerProvisioning, ProvisionedControlGroup,
 };
-use hebbian_rua_server::controller_pairing::PairingIssuer;
+use hebbian_rua_server::controller_pairing::{PairingIssuer, PairingSource};
 use hebbian_rua_server::controller_supervisor::RemoteControllerListener;
 use hebbian_rua_server::profile::{self, RobotProfile};
 use hebbian_rua_server::web::WebSettings;
@@ -26,6 +27,7 @@ use crate::run::{ApiDeployment, ControllerDeployment, ControllerGroup};
 // holds the server's own settings, which no record may change.
 pub(super) struct Provisioner {
     files_directory: PathBuf,
+    enrollment_database: Option<Database>,
     profile_directory: PathBuf,
     trace_root: PathBuf,
     work_directory: PathBuf,
@@ -76,6 +78,7 @@ impl Provisioner {
     ) -> Self {
         Self {
             files_directory: directories.files,
+            enrollment_database: None,
             profile_directory: directories.profiles,
             trace_root: directories.traces,
             work_directory: directories.work,
@@ -87,6 +90,11 @@ impl Provisioner {
         }
     }
 
+    pub(super) fn with_enrollment_database(mut self, database: Database) -> Self {
+        self.enrollment_database = Some(database);
+        self
+    }
+
     pub(super) fn profile_directory(&self) -> &Path {
         &self.profile_directory
     }
@@ -96,10 +104,13 @@ impl Provisioner {
         name: &str,
         provisioning: &ControllerProvisioning,
     ) -> anyhow::Result<Vec<ConfiguredControlGroup>> {
+        let scratch = tempfile::tempdir()?;
         let (control_groups, _) = self.prepare_control_groups(
             name,
             provisioning,
             &ControlGroupDefinitionSource::Provisioned,
+            &scratch.path().join("traces"),
+            scratch.path(),
         )?;
         Ok(control_groups)
     }
@@ -109,13 +120,15 @@ impl Provisioner {
         name: &str,
         provisioning: &ControllerProvisioning,
         control_groups: &ControlGroupDefinitionSource<'_>,
+        trace_root: &Path,
+        work_directory: &Path,
     ) -> anyhow::Result<(Vec<ConfiguredControlGroup>, ControlGroupBuilder)> {
         profile::validate_control_group_names([name]).context("Invalid controller name")?;
         let plant = ControlGroupPlant::of(&provisioning.deployment, &self.simulator);
         // CONSTRAINT: Trace directories are keyed by controller name, not storage ID.
-        let trace_directory = isolated_directory(&self.trace_root, name)?;
+        let trace_directory = isolated_directory(trace_root, name)?;
         // INVARIANT: A rejected simulator cannot overwrite another controller's files.
-        let directory = isolated_directory(&self.work_directory.join("controllers"), name)?;
+        let directory = isolated_directory(&work_directory.join("controllers"), name)?;
         let registered = ControlGroupBuilder {
             profile_directory: self.profile_directory.clone(),
             trace_directory,
@@ -142,8 +155,13 @@ impl Provisioner {
         provisioning: &ControllerProvisioning,
         control_groups: &ControlGroupDefinitionSource<'_>,
     ) -> anyhow::Result<Template> {
-        let (configured, registered) =
-            self.prepare_control_groups(name, provisioning, control_groups)?;
+        let (configured, registered) = self.prepare_control_groups(
+            name,
+            provisioning,
+            control_groups,
+            &self.trace_root,
+            &self.work_directory,
+        )?;
         let storage_id = provisioning
             .storage_id
             .as_ref()
@@ -439,7 +457,11 @@ impl Provisioner {
                                 })
                             })
                             .collect(),
-                        pairing_code_file: resources.pairing_file.clone(),
+                        pairing: PairingSource::for_controller(
+                            resources.pairing_file.clone(),
+                            self.enrollment_database.as_ref(),
+                            controller,
+                        )?,
                         pairing_issuer,
                         trace_directories: BTreeMap::new(),
                         trace_archive: None,

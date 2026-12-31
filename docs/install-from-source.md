@@ -92,7 +92,9 @@ examples or `record=False` in Python.
 
 ### Start with a registered arm
 
-The following command builds the server and discovers a registered SO-101.
+The following command builds the server and discovers a registered SO-101
+on a fresh default setup. For automatic discovery, leave `RUA_DATABASE_URL`
+and `RUA_MANAGEMENT_TOKEN` unset and use a database without controller records.
 For a [LeRobot profile](so101-hardware.md#use-an-existing-lerobot-calibration), use
 the command with `--config` in that guide instead.
 
@@ -107,8 +109,61 @@ Wait for fresh feedback before enabling the arm.
 
 If several arms are registered, see [selecting a USB adapter](so101-manual-control.md#automatically-select-a-registered-so-101).
 
-## Local workspaces
+### Choose the server database
 
+RUA stores controller assignments, hardware bindings, configuration revisions,
+camera registrations, workspaces, memberships, robot aliases and account
+tokens in one database. By default it uses SQLite at
+`$XDG_DATA_HOME/rua/workspaces.sqlite3`, falling back to
+`$HOME/.local/share/rua/workspaces.sqlite3`. Give each independent server its
+own database and keep it on persistent storage.
+
+For a managed fleet, use the same [operator commands](controller-configuration.md#enable-local-configuration-management)
+with either backend. Set `RUA_DATABASE_URL` in the server environment to
+select a specific SQLite file or an existing PostgreSQL database. RUA
+creates its tables on startup. With an explicit URL, a new database starts
+with an empty fleet. Use the same URL and management settings on restart.
+Pointing at a different database selects a different fleet. RUA does not
+copy records between databases.
+
+With `rua` and the separately installed `hebbian-rua-server` on your
+`PATH`, start an instance using a dedicated SQLite file. Set
+`RUA_MANAGEMENT_TOKEN` before starting to allow controller registration.
+
+```sh
+RUA_DATABASE_URL="sqlite://$HOME/.local/share/rua/lab.sqlite3" \
+  rua server start --local-only-no-remote-cameras
+```
+
+For PostgreSQL, give the server role a dedicated database where it can
+create the `rua_server` schema and its tables. PostgreSQL works without Supabase.
+Keep credentials on the server. This example assumes a local database and
+role named `rua`, with any required password supplied in `PGPASSWORD`.
+You can explicitly disable TLS on a numeric loopback address.
+
+```sh
+RUA_DATABASE_URL='postgresql://rua@127.0.0.1:5432/rua?sslmode=disable' \
+  rua server start --local-only-no-remote-cameras
+```
+
+Remote connections verify the certificate and hostname. Use the database
+server's DNS name and a trusted certificate. Store a URL containing credentials
+in your service's secret configuration. If you enable shared camera viewer
+revocation, use a direct PostgreSQL connection or session pooling. Recovery
+holds a session lock to ensure only one server revokes pending grants.
+
+When upgrading a file-based deployment, back up your controller records,
+configuration revisions and workspace database. If you set `RUA_WORKSPACE_DATABASE`,
+replace it with `RUA_DATABASE_URL=sqlite:///absolute/path` pointing at the same
+file. The server restricts the SQLite file to its owner. It no longer loads
+controller records from a directory. Provision each controller through
+the management API with its `provisioning` object, then review bindings
+and camera registrations before starting the controller. Keep `server.json`,
+profiles, models and calibration files available to the server.
+[Run history and recordings](recording.md#postgres-run-history) have their
+own storage settings.
+
+## Local workspaces
 
 Arms appear in **Default** until assigned elsewhere. To organize them from
 the CLI, select your local API origin:
@@ -135,9 +190,6 @@ API clients can use `GET /v1/workspaces`, `GET /v1/robots`,
 `GET /v1/workspaces/{workspace_id}/control-groups`, `POST /v1/workspaces` with a JSON
 `name`, and `POST /v1/workspaces/{workspace_id}/control-groups` with a JSON `control_group_id`.
 
-The database lives at `~/.local/share/rua/workspaces.sqlite3` by default.
-Rua honors `XDG_DATA_HOME` and accepts `RUA_WORKSPACE_DATABASE` for a specific
-database file. Give each independent local instance its own file.
 These routes are available on loopback servers outside gateway membership
 mode. Local workspace assignments organize arms for the local operator.
 
@@ -204,7 +256,7 @@ Tokens can have read-only or control access. Copy the token when it is created a
 days. They follow your current workspace memberships and cannot manage
 workspaces, membership, or other credentials.
 
-For multiple controllers, give each `controllers` entry its own loopback
+For multiple controllers, give each provisioning request its own loopback
 `media_address`. Each controller is a separate robot, so access stays scoped to
 its arms.
 
@@ -223,8 +275,7 @@ by the extension. The extension defines its provider-specific options and
 verifies account credentials. RUA applies the workspace access policy to
 the verified identity.
 
-The server uses the built-in SQLite catalog. Keep `RUA_WORKSPACE_DATABASE`
-on persistent storage for workspace assignments and account API tokens.
+The built-in catalog uses the [server database](#choose-the-server-database).
 Server integrators can supply a Rust catalog implementation through
 `hebbian_rua_server::workspace_catalog::WorkspaceCatalog` and the
 `run_server_cli` entry point. A catalog implementation also supplies the
@@ -241,8 +292,8 @@ closes the stream and requests cancellation of that job.
 Shared viewers on LiveKit Cloud also lose their camera connection when their
 workspace access ends. The server rechecks access while the viewer is connected.
 If LiveKit cannot confirm the viewer’s presence for ten minutes, the server
-ends the session. Keep the camera viewer journal beside the workspace
-database on persistent storage. At restart the server reconciles previous
+ends the session. Keep the camera viewer journal on persistent storage.
+At restart the server reconciles previous
 grants in the background. It checks each room for late arrivals until the
 original tokens expire and revokes connected viewers. A failed lookup never
 counts as proof of departure. Use a single server process per journal.

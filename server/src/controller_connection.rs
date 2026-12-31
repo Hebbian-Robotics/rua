@@ -95,9 +95,15 @@ pub(crate) fn claim_saved_connection(
         pair_controller(
             address.context("Pairing needs a controller endpoint")?,
             path,
+            PairingDestination::Replace,
         )?;
     }
     Ok(connection_lock)
+}
+
+pub(crate) fn pair_new_controller(address: String, path: &Path) -> anyhow::Result<()> {
+    let _connection_lock = lock_connection(path)?;
+    pair_controller(address, path, PairingDestination::CreateNew)
 }
 
 #[derive(Clone)]
@@ -215,9 +221,15 @@ fn lock_connection(path: &Path) -> anyhow::Result<std::fs::File> {
         .write(true)
         .create(true)
         .truncate(false)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
         .mode(0o600)
         .open(&lock_path)
         .with_context(|| format!("Cannot open {}", lock_path.display()))?;
+    let metadata = file.metadata()?;
+    ensure!(
+        metadata.is_file() && metadata.uid() == nix::unistd::geteuid().as_raw(),
+        "Invalid saved controller connection lock"
+    );
     file.try_lock().with_context(|| {
         format!(
             "Cannot claim saved controller connection {}",
@@ -250,14 +262,35 @@ fn read_connection(path: &Path) -> anyhow::Result<(RememberedController, std::fs
     Ok((remembered, file))
 }
 
-fn pair_controller(address: String, path: &Path) -> anyhow::Result<()> {
+#[derive(Clone, Copy)]
+enum PairingDestination {
+    Replace,
+    CreateNew,
+}
+
+fn pair_controller(
+    address: String,
+    path: &Path,
+    destination: PairingDestination,
+) -> anyhow::Result<()> {
     let endpoint = https_endpoint(&address)?;
+    if matches!(destination, PairingDestination::CreateNew) {
+        match path.symlink_metadata() {
+            Ok(_) => anyhow::bail!("Controller connection already exists at {}", path.display()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
     let mut temporary = tempfile::NamedTempFile::new_in(connection_directory(path))?;
+    temporary
+        .as_file()
+        .set_permissions(std::fs::Permissions::from_mode(0o600))?;
     eprint!("Controller pairing code: ");
     io::stderr().flush()?;
     let mut code = String::new();
     io::stdin().read_line(&mut code)?;
-    let code = Uuid::parse_str(code.trim()).context("Invalid controller pairing code")?;
+    let code = Uuid::parse_str(code.trim())
+        .map_err(|_| anyhow::anyhow!("Invalid controller pairing code"))?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -273,9 +306,11 @@ fn pair_controller(address: String, path: &Path) -> anyhow::Result<()> {
         },
     )?;
     temporary.as_file().sync_all()?;
-    temporary
-        .persist(path)
-        .with_context(|| format!("Cannot save controller connection {}", path.display()))?;
+    match destination {
+        PairingDestination::Replace => temporary.persist(path),
+        PairingDestination::CreateNew => temporary.persist_noclobber(path),
+    }
+    .with_context(|| format!("Cannot save controller connection {}", path.display()))?;
     eprintln!("Controller connection saved");
     Ok(())
 }

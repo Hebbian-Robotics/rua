@@ -1,14 +1,10 @@
 {
-  "controller": "main",
-  "revision": 1,
-  "provisioning": {
-    "deployment": {"mode": "hardware"},
-    "control_groups": {
-      "panda": {
-        "source": "profile",
-        "profile": "observe.toml",
-        "profile_control_group": "panda"
-      }
+  "deployment": {"mode": "hardware"},
+  "control_groups": {
+    "panda": {
+      "source": "profile",
+      "profile": "observe.toml",
+      "profile_control_group": "panda"
     }
   }
 }

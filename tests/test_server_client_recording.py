@@ -49,24 +49,26 @@ LIVEKIT_CREDENTIALS = {
 def test_server_requires_livekit_credentials(
     server_binary: Path, tmp_path: Path, disable_recording: bool
 ) -> None:
+    database_path = tmp_path / "rua.sqlite3"
+    write_server_config(
+        tmp_path / "server.json", database_path, MUJOCO_PROFILE, "stand_in"
+    )
     result = subprocess.run(
         [
             server_binary,
             "serve",
             "--config",
             str(tmp_path / "server.json"),
-            "--configuration-directory",
-            str(
-                write_server_config(
-                    tmp_path / "server.json", MUJOCO_PROFILE, "stand_in"
-                )
-            ),
             *(["--no-recording"] if disable_recording else []),
         ],
         cwd=tmp_path,
         env=os.environ
         | dict.fromkeys(LIVEKIT_CREDENTIALS, "")
-        | {"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path)},
+        | {
+            "HOME": str(tmp_path),
+            "XDG_CONFIG_HOME": str(tmp_path),
+            "RUA_DATABASE_URL": f"sqlite://{database_path}",
+        },
         capture_output=True,
         text=True,
         timeout=5,
@@ -87,7 +89,12 @@ def test_default_server_requires_working_ffmpeg(
     result = subprocess.run(
         [server_binary, "serve"],
         cwd=tmp_path,
-        env=os.environ | LIVEKIT_CREDENTIALS | {"PATH": str(tmp_path)},
+        env=os.environ
+        | LIVEKIT_CREDENTIALS
+        | {
+            "PATH": str(tmp_path),
+            "RUA_DATABASE_URL": f"sqlite://{tmp_path}/rua.sqlite3",
+        },
         capture_output=True,
         text=True,
         timeout=5,

@@ -18,6 +18,7 @@ mod controller_setup;
 pub mod controller_supervisor;
 mod controller_trace_shipping;
 mod controller_trace_upload;
+mod database;
 mod host_identity;
 mod media;
 pub mod media_status;

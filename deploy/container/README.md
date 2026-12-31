@@ -39,8 +39,12 @@ the servo board by USB. Configure the server to accept that remote controller,
 even when both processes are on one laptop. See
 [configuring the server and controller](../../docs/controller.md#configuring-the-server).
 
-The [image](Dockerfile) starts the server. Mount your configuration at
-`/etc/rua/server.json` or pass `--config` with a different path.
+The [image](Dockerfile) starts the server. Mount static settings at
+`/etc/rua/server.json` or pass `--config` with a different path. Set
+[`RUA_DATABASE_URL`](../../docs/install-from-source.md#choose-the-server-database)
+to a SQLite file on a persistent volume or a PostgreSQL database. For an
+empty fleet, [enable management](../../docs/controller-configuration.md#enable-local-configuration-management)
+and register controllers with `rua operator controllers apply`.
 
 For a simulator or stand-in, use `docker exec` in a second terminal to run
 the [printed controller command](../../docs/controller.md#start-a-controller-on-the-server-host)

@@ -73,18 +73,14 @@ and keep a physical power cutoff accessible.
    but does not write them. Recheck them after calibration.
 4. [Build the media companion](install-from-source.md#build-the-media-companion)
    and [choose camera and recording options](install-from-source.md#choose-camera-and-recording-options).
-   Save `{}` as `server.json` beside `so101.toml`. Create
-   `configuration/controllers/main.json` in that directory.
+   Save `{}` as `server.json` beside `so101.toml`. Save the following
+   provisioning request as `main.json` in that directory.
 
    ```json
    {
-     "controller": "main",
-     "revision": 1,
-     "provisioning": {
-       "deployment": { "mode": "hardware" },
-       "control_groups": {
-         "arm": { "source": "profile", "profile": "so101.toml", "profile_control_group": "arm" }
-       }
+     "deployment": { "mode": "hardware" },
+     "control_groups": {
+       "arm": { "source": "profile", "profile": "so101.toml", "profile_control_group": "arm" }
      }
    }
    ```
@@ -92,9 +88,21 @@ and keep a physical power cutoff accessible.
    Start the server from the checkout root. Append your chosen options.
 
    ```sh
-   cargo run --locked -p hebbian-rua-server -- serve \
-     --config "$HOME/.config/rua/server.json" \
-     --configuration-directory "$HOME/.config/rua/configuration"
+   cargo build --locked -p hebbian-rua-server -p hebbian-rua
+   umask 077
+   test -f "$HOME/.config/rua/operator-token" || openssl rand -hex 32 > "$HOME/.config/rua/operator-token"
+   RUA_MANAGEMENT_TOKEN="$(cat "$HOME/.config/rua/operator-token")" \
+   RUA_DATABASE_URL="sqlite://$HOME/.local/share/rua/so101.sqlite3" \
+   target/debug/hebbian-rua-server serve --config "$HOME/.config/rua/server.json"
+   ```
+
+   On first setup, register the controller from another terminal. Later
+   starts read the stored assignment from the same database.
+
+   ```sh
+   RUA_MANAGEMENT_TOKEN="$(cat "$HOME/.config/rua/operator-token")" \
+   RUA_API_URL=http://127.0.0.1:8792 \
+   target/debug/rua operator controllers apply main "$HOME/.config/rua/main.json"
    ```
 
    Run the printed [controller command](controller.md#start-a-controller-on-the-server-host)

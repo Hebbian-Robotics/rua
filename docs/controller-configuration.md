@@ -5,7 +5,7 @@ arms and a turntable can each have their own driver and profile. Keep all
 installed groups in the configuration so the controller can account for
 their positions. To move just one, select it in the job.
 
-## Inspect a setup without starting the server
+## Prepare a controller assignment
 
 Follow the [source setup](install-from-source.md#prepare-the-checkout).
 Build the server and client from the same revision.
@@ -15,8 +15,10 @@ cargo build --locked -p hebbian-rua-server -p hebbian-rua
 ```
 
 Save `{}` as `server.json`. The server accepts `files_directory` for relative
-file references and `media_room_namespace` for media isolation. The controller
-store holds the hardware and deployment settings.
+file references and `media_room_namespace` for media isolation. The
+[server database](install-from-source.md#choose-the-server-database) holds
+the hardware and deployment settings. The JSON passed to `apply` describes
+the requested setup. Editing it has no effect until you apply a new revision.
 
 Save this example as `pair.json`. It uses two stand-ins with illustrative
 mounts. For a registered arm use `{"source":"registered","serial":"ADAPTER_SERIAL"}`
@@ -52,13 +54,25 @@ angles before startup. Mounts are rigid and cannot follow a wrist.
 
 The [stand-in configuration](../examples/mobile_manipulator/configuration/controllers/main.json)
 mounts two SO-101 arms on one [planar base](../examples/mobile_manipulator/base.toml).
-Run it from the checkout after building the binaries above.
+Run it from the checkout after building the binaries above. Use an interactive
+shell with job control. This example creates a fresh SQLite database.
 
 ```sh
+demo="$(mktemp -d)"
+token="$(openssl rand -hex 32)"
+RUA_DATABASE_URL="sqlite://$demo/rua.sqlite3" RUA_MANAGEMENT_TOKEN="$token" \
 target/debug/hebbian-rua-server serve \
   --config examples/mobile_manipulator/server.json \
-  --configuration-directory examples/mobile_manipulator/configuration \
-  --http-address 127.0.0.1:18792 --local-only-no-remote-cameras
+  --http-address 127.0.0.1:18792 --local-only-no-remote-cameras &
+```
+
+When the server prints its HTTP address, apply the assignment in the same
+shell and return the server to the foreground.
+
+```sh
+RUA_MANAGEMENT_TOKEN="$token" RUA_API_URL=http://127.0.0.1:18792 \
+  target/debug/rua operator controllers apply main examples/mobile_manipulator/configuration/controllers/main.json
+fg
 ```
 
 Run the printed [controller command](controller.md#start-a-controller-on-the-server-host)
@@ -90,9 +104,9 @@ authenticated TLS proxy. Do not share the credential with participants.
 umask 077
 mkdir -p "$HOME/.config/rua-demo"
 test -f "$HOME/.config/rua-demo/operator-token" || openssl rand -hex 32 > "$HOME/.config/rua-demo/operator-token"
-export RUA_MANAGEMENT_TOKEN="$(cat "$HOME/.config/rua-demo/operator-token")"
+RUA_MANAGEMENT_TOKEN="$(cat "$HOME/.config/rua-demo/operator-token")" \
+RUA_DATABASE_URL="sqlite://$HOME/.config/rua-demo/rua.sqlite3" \
 target/debug/hebbian-rua-server serve --config server.json \
-  --configuration-directory "$HOME/.config/rua-demo/configurations" \
   --local-only-no-remote-cameras
 ```
 
@@ -104,9 +118,24 @@ From another terminal with the same management token, create the pair
 and inspect its runtime status.
 
 ```sh
-rua operator controllers apply pair pair.json
-rua operator controllers list
-rua operator controllers show pair
+export RUA_MANAGEMENT_TOKEN="$(cat "$HOME/.config/rua-demo/operator-token")"
+export RUA_API_URL=http://127.0.0.1:8792
+target/debug/rua operator controllers apply pair pair.json
+target/debug/rua operator controllers list
+target/debug/rua operator controllers show pair
+```
+
+Run the printed [controller command](controller.md#start-a-controller-on-the-server-host)
+in a separate terminal. On restart, use the same server database. Apply the
+assignment only when creating or changing a controller.
+
+To inspect stored assignments without running a server or opening devices,
+point `check-setup` at that database. It resolves the default configuration
+for each active controller and lists checks that still need a live system.
+
+```sh
+RUA_DATABASE_URL="sqlite://$HOME/.config/rua-demo/rua.sqlite3" \
+  target/debug/hebbian-rua-server check-setup --config server.json
 ```
 
 To update the pair, edit the provisioning JSON and run
@@ -205,12 +234,14 @@ strong ETag for the desired revision. Use it in `If-Match` on mutations.
 A stale edit yields HTTP 412. Feedback, verification and camera updates do
 not change the desired ETag. Participant credentials cannot edit the group.
 
-## Use a PostgreSQL configuration authority
+## Integrate a hosted PostgreSQL configuration authority
 
-A self-hosted file store needs only the operator bearer above. For several
-servers sharing an authority, provision each group in PostgreSQL first.
+For standard self-hosted PostgreSQL, follow
+[Choose the server database](install-from-source.md#choose-the-server-database).
+Only deployments implementing the database functions below need this
+integration. Provision each group in the hosted authority first.
 Set `RUA_CONFIGURATION_DATABASE_URL` and `RUA_CONFIGURATION_NAMESPACE`
-on the server and omit `--configuration-directory`. Keep
+on the server and leave `RUA_DATABASE_URL` unset. Keep
 `RUA_MANAGEMENT_TOKEN` private to the management origin and its gateway.
 Remote database connections require verified TLS.
 

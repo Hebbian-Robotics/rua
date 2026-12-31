@@ -39,12 +39,19 @@ for discovery. Membership determines what a caller can see. The server checks
 authorization again when handling requests. Offline robots remain discoverable,
 so an agent can distinguish unavailable hardware from missing access.
 
-A local server can keep its workspace catalog in SQLite. A shared installation
-can use a PostgreSQL catalog and an identity provider. The catalog also keeps
-account API tokens and the shared-camera viewer grants a restarted server must
-revoke, so replacing a server loses neither. Running locally requires
-no cloud account. A deployment can manage host placement, hardware inventory
-and sign-up separately from the API clients use to operate robots.
+The [built-in server database](install-from-source.md#choose-the-server-database)
+uses SQLite by default. Self-hosters can point the server at plain PostgreSQL
+with `RUA_DATABASE_URL`. Both use the same schema and transactions for
+workspaces, access, controller provisioning, configuration revisions, hardware
+inventory and shared-camera viewer grants. During [experimental enrollment](robot-enrollment.md),
+the server reserves the listener, assigns the controller to a workspace and
+stores the pairing code in one transaction. The CLI and controller only need
+the server endpoint and their own credentials.
+
+Profiles, models, calibration files and TLS keys remain on the server host.
+Running locally requires no cloud account. Hosted deployments can supply an
+external catalog, identity provider and inventory with their own placement and
+authorization rules. These deployments retain control of sign-up and membership.
 
 One API serves every robot. Robot operations live under
 `/v1/robots/{robot_id}`. Operator routes such as configuration and pairing live

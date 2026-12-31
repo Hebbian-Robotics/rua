@@ -998,6 +998,7 @@ fn controller_scope(
 }
 
 pub(super) struct MountOptions {
+    pub(super) database: Option<crate::database::Database>,
     pub(super) require_controller_membership: bool,
     pub(super) workspace_catalog: Option<WorkspaceCatalogFactory>,
     pub(super) workspace_identity: Option<WorkspaceIdentityFactory>,
@@ -1144,13 +1145,15 @@ pub(super) fn mount(
     options: MountOptions,
 ) -> Result<(Router, Arc<ControllerLifecycleManager>)> {
     let MountOptions {
+        database,
         require_controller_membership,
         workspace_catalog,
         workspace_identity,
         recording_archive,
     } = options;
     let access = workspaces::Access::from_environment(address, workspace_identity)?;
-    let workspace_stores = workspaces::configured_catalog(runtime, &access, workspace_catalog)?;
+    let workspace_stores =
+        workspaces::configured_catalog(runtime, &access, workspace_catalog, database)?;
     let fleet = Arc::new(Fleet::default());
     let controllers = Arc::new(ControllerLifecycleManager {
         fleet: Arc::clone(&fleet),
@@ -1177,7 +1180,7 @@ pub(super) fn mount(
     );
     let camera_journal = match &access {
         workspaces::Access::SharedIdentity(_) => {
-            recover_shared_camera_journal(runtime, capabilities, workspace_stores.viewer_grants())?
+            recover_shared_camera_journal(runtime, capabilities, &workspace_stores)?
         }
         workspaces::Access::LocalOperator { .. } => None,
     };
@@ -1194,6 +1197,9 @@ pub(super) fn mount(
             workspace_stores,
             camera_journal,
             client_version::minimum()?,
+            management
+                .filter(|store| store.enrollment().is_some())
+                .cloned(),
         ))
         .layer(axum::middleware::from_fn(crate::telemetry::trace_request));
     Ok((listener, controllers))
@@ -1202,7 +1208,7 @@ pub(super) fn mount(
 fn recover_shared_camera_journal(
     runtime: &Handle,
     capabilities: &web::MediaCapabilities,
-    stored: Option<Arc<dyn hebbian_rua_server::workspace_catalog::ViewerGrantJournal>>,
+    stores: &workspaces::WorkspaceStores,
 ) -> Result<Option<Arc<web::SharedCameraJournal>>> {
     let web::MediaCapabilities::LiveKit { credentials, .. } = capabilities else {
         return Ok(None);
@@ -1210,11 +1216,11 @@ fn recover_shared_camera_journal(
     if !credentials.supports_viewer_revocation() {
         return Ok(None);
     }
-    let grants = if let Some(grants) = stored {
+    let grants = if let Some(grants) = stores.viewer_grants() {
         // WHY: Earlier servers kept viewer grants in the local workspace
         // database. Moving them lets recovery revoke viewers connected before
         // the server moved to an external catalog.
-        if let Some(path) = workspaces::database_path().filter(|path| path.exists()) {
+        if let Some(path) = crate::database::sqlite_path().filter(|path| path.exists()) {
             let local = web::LocalViewerGrants::open(&path)?;
             runtime.block_on(async {
                 use hebbian_rua_server::workspace_catalog::ViewerGrantJournal as _;
@@ -1227,9 +1233,10 @@ fn recover_shared_camera_journal(
         }
         grants
     } else {
-        let path = workspaces::database_path()
-            .context("Set RUA_WORKSPACE_DATABASE for shared camera recovery")?;
-        Arc::new(web::LocalViewerGrants::open(&path)?)
+        let database = stores
+            .database()
+            .context("Missing database for shared camera recovery")?;
+        Arc::new(web::LocalViewerGrants::from_database(database)?)
     };
     runtime
         .block_on(web::SharedCameraJournal::recover(

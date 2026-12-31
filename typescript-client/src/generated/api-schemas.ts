@@ -3755,6 +3755,36 @@ export const robotDescriptionSchema = z
 
 export type RobotDescriptionSchemaType = z.infer<typeof robotDescriptionSchema>;
 
+export const robotEnrollmentSchema = z
+  .object({
+    endpoint: z.string(),
+    name: z.string(),
+    pairing_code: z.uuid(),
+  })
+  .describe(
+    "A single-use code for the robot computer. Never display or log this response.",
+  );
+
+export type RobotEnrollmentSchemaType = z.infer<typeof robotEnrollmentSchema>;
+
+export const robotEnrollmentRequestSchema = z
+  .strictObject({
+    name: z.string(),
+    request_id: z
+      .uuid()
+      .describe(
+        "Private random ID for retrying this request from the same account.",
+      ),
+    workspace_id: z.uuid().nullish(),
+  })
+  .describe(
+    "Ask the server to allocate a controller in an administered workspace.",
+  );
+
+export type RobotEnrollmentRequestSchemaType = z.infer<
+  typeof robotEnrollmentRequestSchema
+>;
+
 export const sessionClientSchema = z
   .object({
     client: z

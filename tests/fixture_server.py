@@ -3,12 +3,13 @@ import collections
 import json
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 from collections.abc import Generator
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -32,20 +33,30 @@ STOP_SECONDS = 10.0
 type ServerCommand = Path | tuple[Path, *tuple[Path | str, ...]]
 
 
+def seed_controller(database_path: Path, provisioning: dict[str, object]) -> None:
+    record = {"controller": "main", "revision": 1, "provisioning": provisioning}
+    schema = REPOSITORY_ROOT / "server/src/database/configuration.sql"
+    with closing(sqlite3.connect(database_path)) as database, database:
+        database.executescript(schema.read_text())
+        # WHY: Restart tests must keep the original controller revision.
+        database.execute(
+            "INSERT INTO rua_controllers (controller_id, record) VALUES ('main', ?) "
+            "ON CONFLICT (controller_id) DO NOTHING",
+            (json.dumps(record),),
+        )
+
+
 def write_server_config(
     path: Path,
+    database_path: Path,
     profile: Path,
     mode: str,
     control_groups: tuple[str, ...] = (CONTROL_GROUP,),
-) -> Path:
+) -> None:
     path.write_text(json.dumps({"files_directory": str(profile.resolve().parent)}))
-    directory = path.parent / "configuration"
-    controllers = directory / "controllers"
-    controllers.mkdir(parents=True, exist_ok=True)
-    record = {
-        "controller": "main",
-        "revision": 1,
-        "provisioning": {
+    seed_controller(
+        database_path,
+        {
             "deployment": {"mode": mode},
             "control_groups": {
                 control_group: {
@@ -56,9 +67,7 @@ def write_server_config(
                 for control_group in control_groups
             },
         },
-    }
-    (controllers / "main.json").write_text(json.dumps(record))
-    return directory
+    )
 
 
 def resolve_simulator_control_group(
@@ -85,16 +94,16 @@ def resolve_simulator_control_group(
 
 class ServerProcess:
     def __init__(
-        self, arguments: list[str], executable: ServerCommand, workspace_database: Path
+        self, arguments: list[str], executable: ServerCommand, database_path: Path
     ) -> None:
-        # WHY: Keep test servers out of the developer's own workspace database.
-        # Robot IDs live there, so a restarted server must reuse it.
+        # WHY: Never run a test server against the developer's own fleet.
         command = [executable] if isinstance(executable, Path) else executable
         self.command = command
         self.controller: subprocess.Popen[bytes] | None = None
         self.process = subprocess.Popen(
             [*command, "serve", *arguments],
-            env=os.environ | {"RUA_WORKSPACE_DATABASE": str(workspace_database)},
+            env=os.environ
+            | {"RUA_DATABASE_URL": f"sqlite://{database_path.resolve()}"},
             start_new_session=os.name == "posix",
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
@@ -225,20 +234,16 @@ def server_process(
     work_directory: Path | None = None,
     recordings_directory: Path | None = None,
     local_cameras_only: bool = True,
-    workspace_database: Path | None = None,
+    database_path: Path | None = None,
 ) -> Generator[ServerProcess]:
     with tempfile.TemporaryDirectory(prefix="hebbian-test-") as scratch:
         work = work_directory if work_directory is not None else Path(scratch) / "work"
+        database_path = database_path or Path(scratch) / "rua.sqlite3"
         configuration = []
         if profile is not None:
             path = Path(scratch) / "server.json"
-            directory = write_server_config(path, profile, mode, control_groups)
-            configuration = [
-                "--config",
-                str(path),
-                "--configuration-directory",
-                str(directory),
-            ]
+            write_server_config(path, database_path, profile, mode, control_groups)
+            configuration = ["--config", str(path)]
         server = ServerProcess(
             [
                 *configuration,
@@ -261,7 +266,7 @@ def server_process(
                 *extra_arguments,
             ],
             executable,
-            workspace_database or work.parent / f"{work.name}-workspaces.sqlite3",
+            database_path,
         )
         try:
             server.http_server()

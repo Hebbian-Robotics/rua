@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::ensure;
+use anyhow::{Context, ensure};
 use hebbian_contracts::{ControlGroupMode, MAX_LIVE_FEEDBACK_AGE, Sample};
 use hebbian_rua_controller::control_link::{Link, LinkHandle};
 use hebbian_rua_controller::control_loop::{Report, run_control_groups, validate_group_pacing};
@@ -33,7 +33,7 @@ use crate::controller_backend::{
     ConfiguredPlant, HardwareGroup, PlantOptions, PlantStartup, ReadyControlGroups,
 };
 use crate::controller_connection::{
-    ControllerTarget, claim_saved_connection, default_connection_file,
+    ControllerTarget, claim_saved_connection, default_connection_file, pair_new_controller,
 };
 use crate::controller_setup::{ConfiguredControlGroup, load_control_groups};
 use crate::timing::print_timing;
@@ -42,7 +42,7 @@ pub(crate) fn run_controller(arguments: ControllerArguments) -> anyhow::Result<(
     let ControllerArguments {
         control_groups,
         server_endpoint,
-        pair,
+        pairing: crate::commands::PairingArguments { pair, pair_only },
         connection_file,
         socket_directory,
         plant_lag_seconds,
@@ -51,6 +51,13 @@ pub(crate) fn run_controller(arguments: ControllerArguments) -> anyhow::Result<(
         motor_runtime,
         health_address,
     } = arguments;
+    if pair_only {
+        let path = connection_file.map_or_else(default_connection_file, Ok)?;
+        return pair_new_controller(
+            server_endpoint.context("Pairing needs a controller endpoint")?,
+            &path,
+        );
+    }
     ensure!(
         plant_lag_seconds.is_finite() && plant_lag_seconds > 0.0,
         "--plant-lag-seconds must be positive"

@@ -385,6 +385,16 @@ fn routes() -> Vec<Route> {
         ),
         route(
             Scope::Account,
+            "enroll_robot",
+            HttpMethod::Post,
+            "/v1/robot-enrollments",
+            "Allocate a controller in an administered workspace and return a single-use pairing code. Requires server opt-in.",
+            Some(schema_of::<hebbian_contracts::RobotEnrollmentRequest>),
+            Reply::Json(schema_of::<hebbian_contracts::RobotEnrollment>),
+            false,
+        ),
+        route(
+            Scope::Account,
             "create_workspace",
             HttpMethod::Post,
             "/v1/workspaces",

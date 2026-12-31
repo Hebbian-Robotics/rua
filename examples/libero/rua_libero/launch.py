@@ -1,5 +1,6 @@
 import os
 import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -7,10 +8,11 @@ import sys
 import time
 import tomllib
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from http.client import HTTPConnection
 from pathlib import Path
 
-from hebbian_rua.client.contract.server_api import ControllerProvisioningRevision
+from hebbian_rua.client.contract.server_api import ControllerProvisioning
 
 from .protocol import Mode
 
@@ -49,16 +51,13 @@ def launch(
                     child.wait(timeout=5)
 
 
-def checked_assignment(model: Path, mode: Mode) -> Path:
+def checked_assignment(model: Path, mode: Mode) -> bytes:
     # ROBOT-SAFETY: Only the observer uses a registered backend. No physical
     # actuator may be opened by either mode, even after editing the example.
-    assignment = model / mode
-    (record_file,) = (assignment / "controllers").glob("*.json")
-    record = ControllerProvisioningRevision.model_validate_json(
-        record_file.read_bytes()
-    )
-    deployment = record.provisioning.deployment.mode
-    ((name, group),) = record.provisioning.control_groups.items()
+    assignment = (model / mode / "controllers/main.json").read_bytes()
+    record = ControllerProvisioning.model_validate_json(assignment)
+    deployment = record.deployment.mode
+    ((name, group),) = record.control_groups.items()
     if (
         name != "panda"
         or group.source != "profile"
@@ -79,6 +78,40 @@ def checked_assignment(model: Path, mode: Mode) -> Path:
             ):
                 raise ValueError("The observe example requires a read-only observer")
     return assignment
+
+
+def provision_controller(
+    server: subprocess.Popen[bytes],
+    log: Path,
+    deadline: float,
+    token: str,
+    assignment: bytes,
+) -> str:
+    while server.poll() is None and time.monotonic() < deadline:
+        address = re.search(
+            r"^HTTP on http://127\.0\.0\.1:(\d+)$", log.read_text(), re.M
+        )
+        if address:
+            port = int(address.group(1))
+            with closing(HTTPConnection("127.0.0.1", port, timeout=10)) as connection:
+                connection.request(
+                    "PUT",
+                    "/v1/fleet/controllers/main",
+                    body=assignment,
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Content-Type": "application/json",
+                        "If-None-Match": "*",
+                    },
+                )
+                response = connection.getresponse()
+                if not 200 <= response.status < 300:
+                    raise RuntimeError(
+                        f"Controller provisioning failed: {response.read()!r}"
+                    )
+            return f"http://127.0.0.1:{port}"
+        time.sleep(0.1)
+    raise RuntimeError(f"Server failed to start. Check {log}")
 
 
 @contextmanager
@@ -107,7 +140,6 @@ def private_server(run: Path, mode: Mode, executable: Path) -> Generator[str]:
             "serve",
             f"--profile-directory={model}",
             f"--config={model}/server.json",
-            f"--configuration-directory={assignment}",
             "--http-address=127.0.0.1:0",
             "--media-address=127.0.0.1:0",
             "--local-only-no-remote-cameras",
@@ -116,11 +148,21 @@ def private_server(run: Path, mode: Mode, executable: Path) -> Generator[str]:
             f"--trace-directory={run}/traces",
             f"--recordings-directory={run}/recordings",
         ]
-        server_settings = {"RUA_WORKSPACE_DATABASE": str(run / "workspaces.sqlite3")}
-        if mode == Mode.OBSERVE:
-            server_settings["RUA_OBSERVATION_SOCKET_PANDA"] = str(endpoint)
+        device = (
+            {"RUA_OBSERVATION_SOCKET_PANDA": str(endpoint)}
+            if mode == Mode.OBSERVE
+            else {}
+        )
+        token = secrets.token_hex(32)
+        server_settings = device | {
+            "RUA_DATABASE_URL": f"sqlite://{run}/rua.sqlite3",
+            "RUA_MANAGEMENT_TOKEN": token,
+        }
         with launch(run, "server", command, server_settings) as server:
             deadline = time.monotonic() + 40
+            origin = provision_controller(
+                server, run / "server.log", deadline, token, assignment
+            )
             connection = run / "work/controllers/main/controller.connection"
             while not connection.exists():
                 if server.poll() is not None or time.monotonic() > deadline:
@@ -132,9 +174,7 @@ def private_server(run: Path, mode: Mode, executable: Path) -> Generator[str]:
                 "--connection-file",
                 str(connection),
             ]
-            with launch(
-                run, "controller", controller_command, server_settings
-            ) as controller:
+            with launch(run, "controller", controller_command, device) as controller:
                 while True:
                     if (
                         server.poll() is not None
@@ -145,11 +185,7 @@ def private_server(run: Path, mode: Mode, executable: Path) -> Generator[str]:
                         raise RuntimeError(
                             f"Check server.log, controller.log and adapter.log under {run}"
                         )
-                    address = re.search(
-                        r"HTTP on (http://127\.0\.0\.1:\d+)",
-                        (run / "server.log").read_text(),
-                    )
-                    if address and (run / "physics.jsonl").stat().st_size:
-                        yield address.group(1)
+                    if (run / "physics.jsonl").stat().st_size:
+                        yield origin
                         return
                     time.sleep(0.1)

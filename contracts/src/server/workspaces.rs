@@ -3,6 +3,25 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Ask the server to allocate a controller in an administered workspace.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RobotEnrollmentRequest {
+    pub name: crate::Identifier,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<uuid::Uuid>,
+    /// Private random ID for retrying this request from the same account.
+    pub request_id: uuid::Uuid,
+}
+
+/// A single-use code for the robot computer. Never display or log this response.
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct RobotEnrollment {
+    pub name: crate::Identifier,
+    pub endpoint: String,
+    pub pairing_code: uuid::Uuid,
+}
+
 /// A workspace available to the current operator.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct WorkspaceSummary {

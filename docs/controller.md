@@ -61,9 +61,10 @@ Assign groups that coordinate or could collide to the same controller.
 For coordinated motion, provide collision models and base poses in a common
 frame. Separate controllers can run at different rates.
 
-Start with an empty configuration directory to serve an empty fleet.
-Use `rua operator controllers apply` to add the first controller while the
-server runs. Each controller must own at least one control group.
+Start with an empty [database](install-from-source.md#choose-the-server-database)
+and [enable management](controller-configuration.md#enable-local-configuration-management)
+to serve an empty fleet. Use `rua operator controllers apply` to add the first
+controller while the server runs. Each controller must own at least one control group.
 
 The local deployment modes are `hardware`, `simulator`, and `stand_in`.
 For a controller on another host, use `remote` with `address`,

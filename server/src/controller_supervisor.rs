@@ -20,7 +20,7 @@ use hebbian_rua_core::runtime::{AssignmentCheck, confirm_assignment};
 use hebbian_contracts::ControllerStatus;
 
 use crate::controller_connection::SharedAssignment;
-use crate::controller_pairing::PairingIssuer;
+use crate::controller_pairing::{PairingIssuer, PairingSource};
 use crate::recording::RecordingManager;
 
 const WAITING_FOR_ASSIGNED_CONTROLLER: &str = "Waiting for the assigned controller";
@@ -224,7 +224,7 @@ pub struct RemoteControllerListener {
     pub credential: uuid::Uuid,
     pub identity: tonic::transport::Identity,
     pub usb_serials: BTreeMap<String, String>,
-    pub pairing_code_file: Option<std::path::PathBuf>,
+    pub(crate) pairing: Option<PairingSource>,
     pub pairing_issuer: Option<PairingIssuer>,
     pub trace_directories: BTreeMap<String, std::path::PathBuf>,
     pub trace_archive: Option<recordings::TraceArchive>,
@@ -297,7 +297,7 @@ pub(crate) fn bind_controller_listener(
                 names,
             );
             let ingress = ingress
-                .with_pairing_code_file(configuration.pairing_code_file)
+                .with_pairing(configuration.pairing)
                 .with_trace_directories(
                     configuration.trace_directories,
                     configuration.trace_archive,

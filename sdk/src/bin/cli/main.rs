@@ -3,6 +3,8 @@ mod commands;
 mod configuration;
 mod connection;
 mod doctor;
+#[cfg(unix)]
+mod enrollment;
 mod hosted;
 mod hosted_session;
 mod interactive;
@@ -100,6 +102,7 @@ async fn run() -> ExitCode {
         .subcommand(operator::command())
         .subcommand(hosted::auth_command())
         .subcommand(hosted::control_groups_command())
+        .subcommand(hosted::robot_command())
         .subcommand(hosted::workspaces_command())
         .subcommand(hosted::select_command())
         .no_binary_name(true)
@@ -167,6 +170,9 @@ async fn run_command(matches: &mut clap::ArgMatches) -> ExitCode {
     }
     if let Some(selection) = matches.subcommand_matches("select") {
         return hosted::run_select(selection, &target).await;
+    }
+    if let Some(robot) = matches.subcommand_matches("robot") {
+        return hosted::run_robot(robot, &target).await;
     }
     let cli = Cli::from_arg_matches_mut(matches).unwrap_or_else(|error| error.exit());
     if let Some(control_group) = duplicate_expected_revision(&cli.expected_revision) {

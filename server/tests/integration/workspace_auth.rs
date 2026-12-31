@@ -19,12 +19,13 @@ const API_ORIGIN: &str = "https://api.rua.example";
 #[tokio::test]
 async fn a_custom_catalog_requires_a_server_extension() -> anyhow::Result<()> {
     let instance = tempfile::tempdir()?;
-    let config = instance.path().join("configuration");
+    let database_path = instance.path().join("rua.sqlite3");
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let output = super::controller_process::server_command(&checkout, instance.path(), &config)
-        .env("RUA_WORKSPACE_CATALOG", "external")
-        .output()
-        .await?;
+    let output =
+        super::controller_process::server_command(&checkout, instance.path(), &database_path)
+            .env("RUA_WORKSPACE_CATALOG", "external")
+            .output()
+            .await?;
     assert!(!output.status.success());
     assert!(
         String::from_utf8_lossy(&output.stderr)
@@ -48,7 +49,13 @@ async fn retiring_a_robot_closes_its_stream_without_revoking_membership() -> any
     exercise_workspace_auth(Scenario::RobotRetirement).await
 }
 
+#[tokio::test]
+async fn only_the_enrolling_workspace_admin_can_retry_an_unpaired_robot() -> anyhow::Result<()> {
+    exercise_workspace_auth(Scenario::Enrollment).await
+}
+
 enum Scenario {
+    Enrollment,
     AccountTokens,
     HostedManagement,
     RobotRetirement,
@@ -58,13 +65,15 @@ async fn exercise_workspace_auth(scenario: Scenario) -> anyhow::Result<()> {
     let introspection = Arc::new(IntrospectionGate::default());
     let (fixture, expiration) = identity_provider(introspection.clone()).await?;
     let instance = tempfile::tempdir()?;
-    let config = instance.path().join("configuration");
+    let database_path = instance.path().join("rua.sqlite3");
     let provider_config = instance.path().join("oidc.json");
-    super::controller_records::write(
-        &config,
-        &json!({"main": {"deployment": {"mode": "stand_in"},
+    if !matches!(scenario, Scenario::Enrollment) {
+        super::controller_records::write(
+            &database_path,
+            &json!({"main": {"deployment": {"mode": "stand_in"},
             "control_groups": {"left": super::controller_records::simulated_control_group(None)}}}),
-    )?;
+        )?;
+    }
     std::fs::write(
         &provider_config,
         serde_json::to_vec(&json!({
@@ -82,12 +91,16 @@ async fn exercise_workspace_auth(scenario: Scenario) -> anyhow::Result<()> {
     )?;
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut command =
-        super::controller_process::server_command(&checkout, instance.path(), &config);
+        super::controller_process::server_command(&checkout, instance.path(), &database_path);
     if !matches!(scenario, Scenario::AccountTokens) {
         command.env(
             "RUA_MANAGEMENT_TOKEN",
             "management-fixture-token-for-local-tests",
         );
+    }
+    if matches!(scenario, Scenario::Enrollment) {
+        super::controller_records::configure_enrollment(&mut command, instance.path(), &checkout)
+            .await?;
     }
     if matches!(scenario, Scenario::HostedManagement) {
         command.env("RUA_REQUIRE_CONTROLLER_MEMBERSHIP", "true");
@@ -100,10 +113,6 @@ async fn exercise_workspace_auth(scenario: Scenario) -> anyhow::Result<()> {
         .env("OTEL_TRACES_SAMPLER", "always_on")
         .env("RUA_WORKSPACE_OIDC_CONFIG", &provider_config)
         .env("RUA_WORKSPACE_INTROSPECTION_SECRET", "introspection-secret")
-        .env(
-            "RUA_WORKSPACE_DATABASE",
-            instance.path().join("workspaces.sqlite3"),
-        )
         .spawn()?;
     let mut output = BufReader::new(server.stderr.take().unwrap()).lines();
     let base = tokio::time::timeout(Duration::from_secs(10), async {
@@ -117,9 +126,20 @@ async fn exercise_workspace_auth(scenario: Scenario) -> anyhow::Result<()> {
     })
     .await??;
 
-    super::controller_process::run_controller_service(instance.path(), "main");
+    if !matches!(scenario, Scenario::Enrollment) {
+        super::controller_process::run_controller_service(instance.path(), "main");
+    }
     let client = workspace_client("192.0.2.55")?;
     match scenario {
+        Scenario::Enrollment => {
+            assert!(
+                !instance
+                    .path()
+                    .join("work/controllers/enrollment-preview")
+                    .exists()
+            );
+            verify_enrollment(&client, &base, &database_path).await?;
+        }
         Scenario::HostedManagement => verify_management_auth(&base).await?,
         Scenario::RobotRetirement => {
             verify_robot_retirement(&client, &base, &introspection).await?;
@@ -132,6 +152,105 @@ async fn exercise_workspace_auth(scenario: Scenario) -> anyhow::Result<()> {
         }
     }
     server.kill().await?;
+    Ok(())
+}
+
+async fn verify_enrollment(
+    client: &Client,
+    base: &str,
+    database_path: &Path,
+) -> anyhow::Result<()> {
+    let workspace: serde_json::Value = client
+        .post(format!("{base}/v1/workspaces"))
+        .bearer_auth("operator-cli")
+        .json(&json!({"name": "Lab"}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let workspace_id = workspace["workspace_id"]
+        .as_str()
+        .context("Missing workspace ID")?;
+    let enroll = |token: &str, name: &str, request_id: uuid::Uuid| {
+        client
+            .post(format!("{base}/v1/robot-enrollments"))
+            .bearer_auth(token)
+            .json(&json!({"name":name, "workspace_id":workspace_id, "request_id":request_id}))
+            .send()
+    };
+    let request = uuid::Uuid::new_v4();
+    let teammate = "teammate-cli";
+    set_workspace_member(client, base, workspace_id, "member").await?;
+    assert_eq!(
+        enroll(teammate, "bench", request).await?.status(),
+        StatusCode::FORBIDDEN
+    );
+    set_workspace_member(client, base, workspace_id, "admin").await?;
+    assert_eq!(
+        enroll(teammate, &uuid::Uuid::new_v4().to_string(), request)
+            .await?
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    // INVARIANT: Failed provisioning leaves the name and only listener free
+    // for another enrollment, even if its request ID is different.
+    let database = rusqlite::Connection::open(database_path)?;
+    database.execute_batch(
+        "CREATE TRIGGER refuse_controller BEFORE INSERT ON rua_controllers
+         BEGIN SELECT RAISE(ABORT, 'Controller write failed'); END;",
+    )?;
+    assert_eq!(
+        enroll(teammate, "bench", uuid::Uuid::new_v4())
+            .await?
+            .status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    database.execute("DROP TRIGGER refuse_controller", [])?;
+    drop(database);
+    let response = enroll(teammate, "bench", request)
+        .await?
+        .error_for_status()?;
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let first = response
+        .json::<hebbian_contracts::RobotEnrollment>()
+        .await?;
+    assert_eq!(first.endpoint, "https://bench.example");
+    let retry = enroll(teammate, "bench", request)
+        .await?
+        .error_for_status()?
+        .json::<hebbian_contracts::RobotEnrollment>()
+        .await?;
+    anyhow::ensure!(
+        first.pairing_code == retry.pairing_code,
+        "Retry changed the code"
+    );
+    assert_eq!(
+        enroll("operator-cli", "bench", request).await?.status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        enroll(teammate, "bench", uuid::Uuid::new_v4())
+            .await?
+            .status(),
+        StatusCode::CONFLICT
+    );
+    set_workspace_member(client, base, workspace_id, "member").await?;
+    assert_eq!(
+        enroll(teammate, "bench", request).await?.status(),
+        StatusCode::FORBIDDEN
+    );
+    let robots = client
+        .get(format!("{base}/v1/robots"))
+        .bearer_auth(teammate)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Vec<hebbian_contracts::Robot>>()
+        .await?;
+    assert_eq!(robots.len(), 1);
+    assert_eq!(robots[0].workspace_id, workspace_id);
+    assert_eq!(robots[0].location_name.as_deref(), Some("bench"));
     Ok(())
 }
 

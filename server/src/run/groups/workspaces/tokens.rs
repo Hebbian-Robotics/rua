@@ -1,3 +1,5 @@
+use crate::database::params;
+use anyhow::Context;
 use async_trait::async_trait;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -12,13 +14,12 @@ use hebbian_contracts::{
 use hebbian_rua_server::workspace_catalog::{
     AccountTokenStore, IssuedAccountToken, NewAccountToken, TokenInsertion, TokenOwner,
 };
-use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{
-    Actor, WorkspaceDatabase, Workspaces, participant_error, run_database_operation,
-    workspace_unavailable,
+    Actor, WorkspaceDatabase, Workspaces, participant_error, read_database, run_database_operation,
+    unix_seconds, workspace_unavailable,
 };
 
 const INSTANCE_PREFIX: &str = "rua_account_";
@@ -244,62 +245,61 @@ fn parse_scope(name: &str) -> TokenScope {
     }
 }
 
-// WHY: A self-hosted server keeps account tokens in its local workspace database.
 pub(super) struct BuiltInAccountTokens(pub(super) WorkspaceDatabase);
 
 #[async_trait]
 impl AccountTokenStore for BuiltInAccountTokens {
     async fn identify(&self, digest: [u8; 32]) -> anyhow::Result<Option<(TokenOwner, TokenScope)>> {
-        run_database_operation(self.0.clone(), move |database| {
-            Ok(database
-                .query_row(
-                    "SELECT issuer, subject, scope FROM account_api_tokens
-                     WHERE digest = ?1 AND expires_at > unixepoch()",
-                    [digest.as_slice()],
-                    |row| {
-                        Ok((
-                            TokenOwner {
-                                issuer: row.get(0)?,
-                                subject: row.get(1)?,
-                            },
-                            parse_scope(&row.get::<_, String>(2)?),
-                        ))
-                    },
-                )
-                .optional()?)
+        read_database(self.0.clone(), move |database| {
+            database.query_optional(
+                "SELECT issuer, subject, scope FROM account_api_tokens
+                 WHERE digest = $1 AND expires_at > $2",
+                params![digest.as_slice(), unix_seconds()?],
+                |row| {
+                    Ok((
+                        TokenOwner {
+                            issuer: row.get(0)?,
+                            subject: row.get(1)?,
+                        },
+                        parse_scope(&row.get::<String>(2)?),
+                    ))
+                },
+            )
         })
         .await
     }
 
     async fn list(&self, owner: TokenOwner) -> anyhow::Result<Vec<AccountTokenMetadata>> {
-        run_database_operation(self.0.clone(), move |database| {
-            let mut query = database.prepare(
+        read_database(self.0.clone(), move |database| {
+            database.query_all(
                 "SELECT id, label, scope, expires_at FROM account_api_tokens
-                 WHERE issuer = ?1 AND subject = ?2 AND expires_at > unixepoch()
+                 WHERE issuer = $1 AND subject = $2 AND expires_at > $3
                  ORDER BY expires_at, id",
-            )?;
-            let tokens = query
-                .query_map(params![owner.issuer, owner.subject], |row| {
+                params![owner.issuer, owner.subject, unix_seconds()?],
+                |row| {
                     Ok(AccountTokenMetadata {
                         id: row.get(0)?,
                         label: row.get(1)?,
-                        scope: parse_scope(&row.get::<_, String>(2)?),
+                        scope: parse_scope(&row.get::<String>(2)?),
                         expires_at: row.get(3)?,
                     })
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(tokens)
+                },
+            )
         })
         .await
     }
 
     async fn insert(&self, token: NewAccountToken) -> anyhow::Result<TokenInsertion> {
         run_database_operation(self.0.clone(), move |database| {
+            let now = unix_seconds()?;
+            let expires_at = now
+                .checked_add(token.lifetime_seconds)
+                .context("Invalid token lifetime")?;
             let inserted = database.execute(
                 "INSERT INTO account_api_tokens (id, issuer, subject, label, digest, scope, expires_at)
-                     SELECT ?1, ?2, ?3, ?4, ?5, ?6, unixepoch() + ?7
+                     SELECT $1, $2, $3, $4, $5, $6, $7
                      WHERE (SELECT count(*) FROM account_api_tokens
-                            WHERE issuer = ?2 AND subject = ?3 AND expires_at > unixepoch()) < ?8",
+                            WHERE issuer = $2 AND subject = $3 AND expires_at > $8) < $9",
                 params![
                     token.id.to_string(),
                     token.owner.issuer,
@@ -307,7 +307,8 @@ impl AccountTokenStore for BuiltInAccountTokens {
                     token.label,
                     token.digest.as_slice(),
                     scope_name(token.scope),
-                    token.lifetime_seconds,
+                    expires_at,
+                    now,
                     token.active_limit
                 ],
             )?;
@@ -323,7 +324,7 @@ impl AccountTokenStore for BuiltInAccountTokens {
     async fn delete(&self, owner: TokenOwner, id: Uuid) -> anyhow::Result<()> {
         run_database_operation(self.0.clone(), move |database| {
             database.execute(
-                "DELETE FROM account_api_tokens WHERE id = ?1 AND issuer = ?2 AND subject = ?3",
+                "DELETE FROM account_api_tokens WHERE id = $1 AND issuer = $2 AND subject = $3",
                 params![id.to_string(), owner.issuer, owner.subject],
             )?;
             Ok(())
@@ -335,9 +336,9 @@ impl AccountTokenStore for BuiltInAccountTokens {
         run_database_operation(self.0.clone(), move |database| {
             for token in tokens {
                 database.execute(
-                    "INSERT OR IGNORE INTO account_api_tokens
+                    "INSERT INTO account_api_tokens
                          (id, issuer, subject, label, digest, scope, expires_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                     VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING",
                     params![
                         token.id.to_string(),
                         token.owner.issuer,
@@ -362,40 +363,28 @@ pub(super) async fn move_local_tokens(
     local: WorkspaceDatabase,
     store: &dyn AccountTokenStore,
 ) -> anyhow::Result<usize> {
-    let Some(path) = local.path.clone().filter(|path| path.exists()) else {
-        return Ok(0);
-    };
-    let local_tokens = run_database_operation(local.clone(), |database| {
-        let mut query = database.prepare(
-            "SELECT id, issuer, subject, label, digest, scope, expires_at FROM account_api_tokens
-             WHERE expires_at > unixepoch()",
-        )?;
-        let rows = query.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, Vec<u8>>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, i64>(6)?,
-            ))
-        })?;
-        let mut local_tokens = Vec::new();
-        for row in rows {
-            let (id, issuer, subject, label, digest, scope, expires_at) = row?;
-            local_tokens.push(IssuedAccountToken {
-                id: id.parse()?,
-                owner: TokenOwner { issuer, subject },
-                label,
-                digest: digest
-                    .try_into()
-                    .map_err(|_| anyhow::anyhow!("Stored token digest is not 32 bytes"))?,
-                scope: parse_scope(&scope),
-                expires_at,
-            });
-        }
-        Ok(local_tokens)
+    let local_tokens = read_database(local.clone(), |database| {
+        database.query_all(
+            "SELECT id, issuer, subject, label, digest, scope, expires_at
+             FROM account_api_tokens WHERE expires_at > $1",
+            params![unix_seconds()?],
+            |row| {
+                Ok(IssuedAccountToken {
+                    id: row.get::<String>(0)?.parse()?,
+                    owner: TokenOwner {
+                        issuer: row.get(1)?,
+                        subject: row.get(2)?,
+                    },
+                    label: row.get(3)?,
+                    digest: row
+                        .get::<Vec<u8>>(4)?
+                        .try_into()
+                        .map_err(|_| anyhow::anyhow!("Stored token digest is not 32 bytes"))?,
+                    scope: parse_scope(&row.get::<String>(5)?),
+                    expires_at: row.get(6)?,
+                })
+            },
+        )
     })
     .await?;
     if local_tokens.is_empty() {
@@ -409,12 +398,12 @@ pub(super) async fn move_local_tokens(
     let count = moved.len();
     run_database_operation(local, move |database| {
         for id in moved {
-            database.execute("DELETE FROM account_api_tokens WHERE id = ?1", [id])?;
+            database.execute("DELETE FROM account_api_tokens WHERE id = $1", params![id])?;
         }
         Ok(())
     })
     .await?;
-    tracing::info!(count, path = %path.display(), "Moved account API tokens to the workspace store");
+    tracing::info!(count, "Moved account API tokens to the workspace store");
     Ok(count)
 }
 
@@ -422,20 +411,16 @@ pub(super) async fn move_local_tokens(
 mod tests {
     use super::*;
 
-    fn store_at(path: std::path::PathBuf) -> (WorkspaceDatabase, BuiltInAccountTokens) {
-        let database = WorkspaceDatabase {
-            path: Some(path),
-            initialized: std::sync::Arc::default(),
-        };
-        (database.clone(), BuiltInAccountTokens(database))
+    fn store_at(path: &std::path::Path) -> anyhow::Result<BuiltInAccountTokens> {
+        Ok(BuiltInAccountTokens(WorkspaceDatabase::sqlite(path)?))
     }
 
     #[tokio::test]
     async fn moving_to_another_store_keeps_tokens_working_and_revocations_final()
     -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
-        let (local, local_tokens) = store_at(directory.path().join("local.sqlite3"));
-        let (_, hosted) = store_at(directory.path().join("hosted.sqlite3"));
+        let local_tokens = store_at(&directory.path().join("local.sqlite3"))?;
+        let hosted = store_at(&directory.path().join("hosted.sqlite3"))?;
         let owner = TokenOwner {
             issuer: "issuer".into(),
             subject: "person".into(),
@@ -447,11 +432,11 @@ mod tests {
         let IssueOutcome::Issued { id, token } =
             issue(&local_tokens, owner.clone(), TokenIssuer::Cloud, &input).await?
         else {
-            anyhow::bail!("The token was not local_tokens");
+            anyhow::bail!("Failed to issue a token");
         };
         let digest = TokenIssuer::Cloud.digest(&token).expect("A cloud token");
 
-        assert_eq!(move_local_tokens(local.clone(), &hosted).await?, 1);
+        assert_eq!(move_local_tokens(local_tokens.0.clone(), &hosted).await?, 1);
         assert_eq!(
             hosted.identify(digest).await?,
             Some((owner.clone(), TokenScope::Control))
@@ -459,7 +444,7 @@ mod tests {
         assert_eq!(local_tokens.identify(digest).await?, None);
 
         hosted.delete(owner, id).await?;
-        assert_eq!(move_local_tokens(local, &hosted).await?, 0);
+        assert_eq!(move_local_tokens(local_tokens.0.clone(), &hosted).await?, 0);
         assert_eq!(
             hosted.identify(digest).await?,
             None,

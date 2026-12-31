@@ -10,19 +10,19 @@ fn check_controller(
     deployment: &Value,
     control_groups: &Value,
 ) -> anyhow::Result<Output> {
+    let database = files.join("rua.sqlite3");
     controller_records::write(
-        &files.join("configuration"),
+        &database,
         &json!({"pair": {"control_groups": control_groups, "deployment": deployment}}),
     )?;
     Ok(Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"))
         .current_dir(files)
         .env("HF_LEROBOT_CALIBRATION", files)
-        .args([
-            "check-setup",
-            "--configuration-directory",
-            "configuration",
-            "--profile-directory",
-        ])
+        .env(
+            "RUA_DATABASE_URL",
+            controller_records::database_url(&database),
+        )
+        .args(["check-setup", "--profile-directory"])
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots"))
         .output()?)
 }
