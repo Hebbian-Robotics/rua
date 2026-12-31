@@ -81,10 +81,8 @@ def test_controller_exits_if_server_dies_during_simulator_handshake(
         running_server.controller.wait(timeout=5)
         # WHY: Closing with the unread incomplete hello can surface as a
         # reset instead of EOF; both mean the controller is gone.
-        try:
+        with contextlib.suppress(ConnectionResetError):
             assert simulator.recv(1) == b""
-        except ConnectionResetError:
-            pass
 
 
 @pytest.mark.server
