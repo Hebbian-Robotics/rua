@@ -157,7 +157,7 @@ pub(super) async fn enroll(
     Extension(store): Extension<Arc<dyn Management>>,
     Json(request): Json<RobotEnrollmentRequest>,
 ) -> Result<Json<RobotEnrollment>, Refusal> {
-    let Some(database) = state.catalog.builtin_database() else {
+    let Some(database) = state.builtin_database else {
         return Err(refusal(
             StatusCode::NOT_FOUND,
             "Self-service enrollment is disabled on this server",

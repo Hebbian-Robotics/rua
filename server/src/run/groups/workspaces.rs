@@ -1,5 +1,4 @@
 use hebbian_contracts::RobotId;
-use hebbian_rua_server::workspace_catalog::{AccountTokenStore, ViewerGrantJournal};
 mod access;
 mod catalog;
 mod enrollment;
@@ -14,13 +13,12 @@ mod tokens;
 mod viewers;
 
 use crate::workspace_catalog::{
-    Actor, CatalogControlGroup, CatalogView, CatalogWrite, CatalogWriteError, RobotIdentity,
-    WorkspaceCatalogFactory, workspace_unavailable,
+    AccountTokenStore, Actor, CatalogControlGroup, CatalogView, CatalogWrite, CatalogWriteError,
+    RobotIdentity, WorkspaceCatalog, WorkspaceCatalogFactory, workspace_unavailable,
 };
-pub(super) use catalog::Catalog;
 use identity::Provider as WorkspaceIdentityProvider;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
@@ -80,73 +78,61 @@ pub(super) fn configured_catalog(
     factory: Option<WorkspaceCatalogFactory>,
     database: Option<WorkspaceDatabase>,
 ) -> Result<WorkspaceStores> {
-    let identity = access.identity();
-    let Some(factory) = factory else {
+    let (catalog, builtin_database): (Arc<dyn WorkspaceCatalog>, _) = if let Some(factory) = factory
+    {
+        let identity = access.identity().map(WorkspaceIdentityProvider::kind);
+        (factory(identity)?, None)
+    } else {
         // INVARIANT: A server without a catalog extension must never activate a different authorization store.
         match std::env::var("RUA_WORKSPACE_CATALOG").as_deref() {
             Ok("built-in") | Err(std::env::VarError::NotPresent) => {}
             _ => anyhow::bail!("This server launcher only supports the built-in workspace catalog"),
         }
-        return Ok(WorkspaceStores::built_in(match database {
+        let database = match database {
             Some(database) => database,
             None => WorkspaceDatabase::configured()?,
-        }));
+        };
+        (Arc::new(database.clone()), Some(database))
     };
-    let external = factory(runtime, identity.map(WorkspaceIdentityProvider::kind))?;
-    let tokens = external.account_tokens();
-    if let Some(path) = crate::database::sqlite_path().filter(|path| path.exists()) {
+    let tokens = catalog.account_tokens();
+    if builtin_database.is_none()
+        && let Some(path) = crate::database::sqlite_path().filter(|path| path.exists())
+    {
         let source = WorkspaceDatabase::sqlite(&path)?;
         runtime.block_on(tokens::move_local_tokens(source, tokens.as_ref()))?;
     }
     Ok(WorkspaceStores {
+        catalog,
         tokens,
-        viewer_grants: Some(external.viewer_grants()),
-        catalog: Catalog::external(external),
+        builtin_database,
     })
 }
 
 const DEFAULT_WORKSPACE: Uuid = Uuid::from_u128(0xfaef_996c_61c5_41f2_a47c_a075_54dd_05b0);
 
 pub(super) struct WorkspaceStores {
-    catalog: Catalog,
+    pub(super) catalog: Arc<dyn WorkspaceCatalog>,
     tokens: Arc<dyn AccountTokenStore>,
-    // INVARIANT: None keeps viewer grants in the built-in database.
-    viewer_grants: Option<Arc<dyn ViewerGrantJournal>>,
+    pub(super) builtin_database: Option<WorkspaceDatabase>,
 }
 
-impl WorkspaceStores {
-    pub(super) fn database(&self) -> Option<WorkspaceDatabase> {
-        self.catalog.builtin_database()
-    }
-
-    pub(super) fn viewer_grants(&self) -> Option<Arc<dyn ViewerGrantJournal>> {
-        self.viewer_grants.clone()
-    }
-
-    pub(super) fn adoption(&self) -> Adoption {
-        Adoption(self.catalog.clone())
-    }
-
-    fn built_in(database: WorkspaceDatabase) -> Self {
-        Self {
-            catalog: Catalog::built_in(database.clone()),
-            tokens: Arc::new(tokens::BuiltInAccountTokens(database)),
-            viewer_grants: None,
-        }
-    }
-}
-
-// WHY: Controllers start while the server runs, after the catalog has moved
-// into the workspace routes, so each start reads its old robot ID through this.
+// WHY: A controller's first persistent record adopts the ID minted by the
+// built-in catalog, so aliases and bookmarks survive.
 #[derive(Clone)]
-pub(super) struct Adoption(Catalog);
+pub(super) struct Adoption(pub(super) Option<WorkspaceDatabase>);
 
 impl Adoption {
     pub(super) fn existing_robot_id(&self, controller: &str) -> Result<Option<RobotId>> {
-        self.0
-            .existing_robot_id(controller)?
-            .map(|id| RobotId::try_from(id).map_err(anyhow::Error::msg))
-            .transpose()
+        let Some(database) = &self.0 else {
+            return Ok(None);
+        };
+        database.read(|connection| {
+            connection.query_optional(
+                "SELECT id FROM workspace_robots WHERE controller_id = $1",
+                params![controller],
+                |row| RobotId::try_from(row.get::<String>(0)?).map_err(anyhow::Error::msg),
+            )
+        })
     }
 }
 
@@ -154,7 +140,8 @@ impl Adoption {
 struct Workspaces {
     directory: Directory,
     tokens: Arc<dyn AccountTokenStore>,
-    catalog: Catalog,
+    catalog: Arc<dyn WorkspaceCatalog>,
+    builtin_database: Option<WorkspaceDatabase>,
     event_sessions: Arc<session_limits::SessionLimits>,
     connection_sessions: Arc<session_limits::SessionLimits>,
     download_sessions: Arc<session_limits::SessionLimits>,
@@ -186,16 +173,6 @@ impl CatalogView {
     fn robot(&self, robot_id: Uuid) -> Option<&RobotIdentity> {
         let robot_id = robot_id.to_string();
         self.robots.iter().find(|robot| robot.id == robot_id)
-    }
-}
-
-impl Workspaces {
-    async fn catalog(
-        &self,
-        actor: Actor,
-        controllers: &[ControllerDescriptor],
-    ) -> Result<CatalogView> {
-        self.catalog.view(actor, controllers).await
     }
 }
 
@@ -255,6 +232,7 @@ fn state(
         directory,
         tokens: stores.tokens,
         catalog: stores.catalog,
+        builtin_database: stores.builtin_database,
         event_sessions: limited(limits.event_streams),
         connection_sessions: limited(limits.robot_connections),
         download_sessions: limited(limits.downloads),
@@ -423,7 +401,7 @@ async fn change_member(
     workspace: Uuid,
     input: UpdateWorkspaceMemberRequest,
 ) -> Response {
-    let Actor::Account { issuer, .. } = &actor else {
+    let Actor::Account { .. } = &actor else {
         return participant_error(StatusCode::FORBIDDEN, "Sign in to manage workspace members");
     };
     if input.subject.trim().is_empty() || input.subject.len() > 255 {
@@ -432,10 +410,9 @@ async fn change_member(
             "Enter a valid identity provider subject",
         );
     }
-    let issuer = issuer.clone();
     state
         .catalog
-        .change_member(actor, issuer, workspace, input)
+        .change_member_as(&actor, workspace, input)
         .await
         .map(|()| StatusCode::NO_CONTENT)
         .into_response()
@@ -463,7 +440,7 @@ fn visible_workspaces(database: &Connection, actor: &Actor) -> Result<Vec<Worksp
     fields(http_response_status_code = tracing::field::Empty)
 )]
 async fn list(State(state): State<Workspaces>, Extension(actor): Extension<Actor>) -> Response {
-    let response = match state.catalog(actor, &[]).await {
+    let response = match state.catalog.view(&actor, &[]).await {
         Ok(view) => Json(WorkspaceMemberships {
             workspaces: view.workspaces,
         })
@@ -479,7 +456,7 @@ async fn assignments(
     Extension(actor): Extension<Actor>,
 ) -> Response {
     let controllers = state.directory.workspace_topology();
-    let view = match state.catalog(actor, &controllers).await {
+    let view = match state.catalog.view(&actor, &controllers).await {
         Ok(view) => view,
         Err(error) => return catalog_failure(&error),
     };
@@ -519,7 +496,7 @@ async fn create_workspace(
     }
     state
         .catalog
-        .create_workspace(actor, name)
+        .create_workspace_as(&actor, &name)
         .await
         .map(|workspace| {
             (
@@ -576,7 +553,7 @@ async fn workspace_control_groups(
     Path(workspace_id): Path<Uuid>,
 ) -> Response {
     let controllers = state.directory.workspace_topology();
-    let view = match state.catalog(actor, &controllers).await {
+    let view = match state.catalog.view(&actor, &controllers).await {
         Ok(view) => view,
         Err(error) => return catalog_failure(&error),
     };
@@ -593,16 +570,6 @@ async fn workspace_control_groups(
 }
 
 impl CatalogView {
-    fn retain_visible_groups(&mut self) {
-        let visible: HashSet<_> = self
-            .workspaces
-            .iter()
-            .map(|membership| membership.workspace.id.as_str())
-            .collect();
-        self.control_groups
-            .retain(|group| visible.contains(group.workspace_id.as_str()));
-    }
-
     fn assigned_control_groups(
         &self,
         include_workspace: impl Fn(&str) -> bool,
@@ -636,16 +603,32 @@ impl CatalogView {
     }
 }
 
+fn assignment_forbidden() -> CatalogWriteError {
+    CatalogWriteError::Forbidden(
+        "An instance operator or signed-in inventory organizer must assign the control group",
+    )
+}
+
 async fn assign(
     State(state): State<Workspaces>,
     Extension(actor): Extension<Actor>,
     Path(workspace): Path<Uuid>,
     Json(input): Json<AssignWorkspaceControlGroupRequest>,
 ) -> Response {
+    // INVARIANT: Only a signed-in account may ask an external inventory
+    // service to authorize an assignment in the same transaction as the write.
+    let may_assign = match actor {
+        Actor::Account { .. } => true,
+        Actor::Local => state.builtin_database.is_some(),
+        Actor::ApiToken { .. } | Actor::ConnectedApp { .. } => false,
+    };
+    if !may_assign {
+        return assignment_forbidden().into_response();
+    }
     let controllers = state.directory.workspace_topology();
     state
         .catalog
-        .assign_control_group(actor, workspace, input, &controllers)
+        .assign_control_group_as(&actor, workspace, input, &controllers)
         .await
         .map(|()| Json(AssignWorkspaceControlGroupResponse { assigned: true }))
         .into_response()

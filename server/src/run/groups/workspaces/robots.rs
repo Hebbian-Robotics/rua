@@ -44,7 +44,7 @@ async fn read(
 ) -> Response {
     let controllers = state.directory.workspace_topology();
     let can_control = actor.can_control();
-    let view = match state.catalog(actor, &controllers).await {
+    let view = match state.catalog.view(&actor, &controllers).await {
         Ok(view) => view,
         Err(error) => return catalog_failure(&error),
     };
@@ -108,7 +108,8 @@ pub(super) async fn observe_robots(
     let controllers = state.directory.workspace_topology();
     let can_control = actor.can_control();
     let view = state
-        .catalog(actor, &controllers)
+        .catalog
+        .view(&actor, &controllers)
         .await
         .map_err(|error| catalog_failure(&error))?;
     observe_visible(state, &view, can_control, only).await
@@ -332,7 +333,7 @@ async fn set_alias(
         );
     }
     let controllers = state.directory.workspace_topology();
-    let workspace = match state.catalog(actor.clone(), &controllers).await {
+    let workspace = match state.catalog.view(&actor, &controllers).await {
         Ok(view) => match view.robot(robot_id) {
             Some(robot) => robot.workspace_id.clone(),
             None => return robot_unavailable(),
@@ -344,7 +345,7 @@ async fn set_alias(
     };
     state
         .catalog
-        .set_alias(actor, controllers, workspace, robot_id, &alias)
+        .set_alias(&actor, workspace, robot_id, &alias, &controllers)
         .await
         .map(|()| {
             Json(RobotAlias {

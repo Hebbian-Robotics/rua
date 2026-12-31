@@ -25,7 +25,7 @@ pub(super) async fn authorized_robot(
                 super::robots::retired_robot(state, &controllers, robot_id, async {
                     match view {
                         Some(view) => Ok(view),
-                        None => state.catalog(actor.clone(), &controllers).await,
+                        None => state.catalog.view(actor, &controllers).await,
                     }
                 })
                 .await,
