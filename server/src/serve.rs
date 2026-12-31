@@ -1,9 +1,10 @@
 mod archive;
+pub use archive::RecordingArchiveStorage;
 mod configuration;
 pub(crate) use configuration::controller_credential;
 
 pub(crate) use configuration::{
-    ConfigurationDenial, check_setup, insert_controller, read_controller,
+    ConfigurationDenial, check_setup, insert_controller, read_controller, serve,
 };
 
 use std::collections::BTreeMap;
@@ -13,9 +14,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use hebbian_rua_controller::config::{ControllerConfig, ControllerConfigInput};
-use hebbian_rua_server::web::WebSettings;
 
-use crate::commands::ServeArguments;
 use crate::controller_setup::ConfiguredControlGroup;
 
 const SIMULATOR_CONTROL_GROUPS_FILE: &str = ".simulator-control-groups.json";
@@ -128,16 +127,4 @@ fn apply_camera_overrides(
             None => cameras.remove(&name),
         };
     }
-}
-
-pub(crate) fn serve(
-    arguments: ServeArguments,
-    web: &WebSettings,
-    mut extensions: crate::ServerExtensions,
-) -> anyhow::Result<()> {
-    if extensions.recording_archive.is_none() {
-        extensions.recording_archive =
-            archive::from_environment().context("Cannot configure RUA_RECORDING_ARCHIVE")?;
-    }
-    configuration::serve(arguments, web, extensions)
 }

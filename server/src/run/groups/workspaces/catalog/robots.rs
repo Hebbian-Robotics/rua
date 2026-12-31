@@ -1,29 +1,13 @@
 use crate::database::{Connection, params};
 use anyhow::Result;
-use axum::Json;
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
-use hebbian_contracts::{ControllerDescriptor, RobotAlias};
+use hebbian_contracts::ControllerDescriptor;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-use super::super::{Actor, CatalogView, RobotIdentity, participant_error, use_database};
+use super::super::{
+    Actor, CatalogView, CatalogWrite, CatalogWriteError, RobotIdentity, write_catalog,
+};
 use super::{Backend, Catalog};
-
-fn principal(actor: &Actor) -> (&str, &str) {
-    match actor {
-        Actor::Account {
-            issuer, subject, ..
-        }
-        | Actor::ApiToken {
-            issuer, subject, ..
-        }
-        | Actor::ConnectedApp {
-            issuer, subject, ..
-        } => (issuer, subject),
-        Actor::Local => ("", ""),
-    }
-}
 
 fn known_robots(database: &Connection) -> Result<BTreeMap<String, String>> {
     let rows = database.query_all(
@@ -110,7 +94,7 @@ pub(super) fn read_identities(
     controllers: &[ControllerDescriptor],
     view: &CatalogView,
 ) -> Result<Vec<RobotIdentity>> {
-    let (issuer, subject) = principal(actor);
+    let (issuer, subject) = actor.principal().unwrap_or_default();
     let mut identities = Vec::new();
     for controller in controllers {
         let Some(workspace) = view.controller_workspace(controller) else {
@@ -145,15 +129,16 @@ impl Catalog {
         controllers: Vec<ControllerDescriptor>,
         workspace: Uuid,
         robot_id: Uuid,
-        alias: String,
-    ) -> Response {
+        alias: &str,
+    ) -> CatalogWrite {
         let database = match &self.0 {
             Backend::External(catalog) => {
                 return catalog.set_alias(&actor, workspace, robot_id, alias).await;
             }
             Backend::BuiltIn(database) => database.clone(),
         };
-        use_database(database, move |database| {
+        let alias = alias.to_owned();
+        write_catalog(database, move |database| {
             let workspace = workspace.to_string();
             let robot_id = robot_id.to_string();
             let view = super::local_view(database, &actor, &controllers)?;
@@ -162,9 +147,9 @@ impl Catalog {
                 .iter()
                 .any(|robot| robot.id == robot_id && robot.workspace_id == workspace)
             {
-                return Ok(participant_error(StatusCode::NOT_FOUND, "Robot unavailable"));
+                return Ok(Err(CatalogWriteError::NotFound("Robot unavailable")));
             }
-            let (issuer, subject) = principal(&actor);
+            let (issuer, subject) = actor.principal().unwrap_or_default();
             let conflict: bool = database.query_row(
                 "SELECT EXISTS(SELECT 1 FROM robot_aliases WHERE workspace_id = $1 AND issuer = $2
                  AND subject = $3 AND alias = $4 AND robot_id <> $5)",
@@ -172,7 +157,7 @@ impl Catalog {
                 |row| row.get(0),
             )?;
             if conflict {
-                return Ok(participant_error(StatusCode::CONFLICT, "Choose a different robot alias"));
+                return Ok(Err(CatalogWriteError::Conflict("Choose a different robot alias")));
             }
             database.execute(
                 "INSERT INTO robot_aliases (workspace_id, robot_id, issuer, subject, alias)
@@ -180,7 +165,7 @@ impl Catalog {
                  ON CONFLICT (workspace_id, robot_id, issuer, subject) DO UPDATE SET alias = excluded.alias",
                 params![workspace, robot_id, issuer, subject, alias],
             )?;
-            Ok(Json(RobotAlias { robot_id, alias }).into_response())
+            Ok(Ok(()))
         })
         .await
     }

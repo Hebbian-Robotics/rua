@@ -7,8 +7,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, put};
 use axum::{Extension, Json, Router};
 use hebbian_contracts::{
-    ControlGroupMode, ControllerStatus, Robot, RobotControlGroup, RobotControlGroupCapabilities,
-    RobotReadiness, RobotReservation, SetRobotAliasRequest,
+    ControlGroupMode, ControllerStatus, Robot, RobotAlias, RobotControlGroup,
+    RobotControlGroupCapabilities, RobotReadiness, RobotReservation, SetRobotAliasRequest,
 };
 use hebbian_rua_controller::control_link::FeedbackStatus;
 use hebbian_rua_core::runtime::JobRuntime;
@@ -344,6 +344,13 @@ async fn set_alias(
     };
     state
         .catalog
-        .set_alias(actor, controllers, workspace, robot_id, alias)
+        .set_alias(actor, controllers, workspace, robot_id, &alias)
         .await
+        .map(|()| {
+            Json(RobotAlias {
+                robot_id: robot_id.to_string(),
+                alias,
+            })
+        })
+        .into_response()
 }

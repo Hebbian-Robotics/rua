@@ -1,3 +1,5 @@
+pub mod userinfo;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -46,6 +48,22 @@ pub struct ConnectedApp {
 }
 
 impl Actor {
+    #[must_use]
+    pub fn principal(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Account {
+                issuer, subject, ..
+            }
+            | Self::ApiToken {
+                issuer, subject, ..
+            }
+            | Self::ConnectedApp {
+                issuer, subject, ..
+            } => Some((issuer, subject)),
+            Self::Local => None,
+        }
+    }
+
     #[must_use]
     pub fn is_operator(&self) -> bool {
         matches!(self, Self::Local | Self::Account { operator: true, .. })
@@ -179,6 +197,30 @@ pub enum RobotAccess {
     Refused(String),
 }
 
+pub type CatalogWrite<T = ()> = Result<T, CatalogWriteError>;
+
+// INVARIANT: Clients see the refusal message. Never include database errors or secrets.
+#[derive(Debug)]
+pub enum CatalogWriteError {
+    Invalid(&'static str),
+    Forbidden(&'static str),
+    NotFound(&'static str),
+    Conflict(&'static str),
+    Unavailable,
+}
+
+impl IntoResponse for CatalogWriteError {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Invalid(message) => participant_error(StatusCode::BAD_REQUEST, message),
+            Self::Forbidden(message) => participant_error(StatusCode::FORBIDDEN, message),
+            Self::NotFound(message) => participant_error(StatusCode::NOT_FOUND, message),
+            Self::Conflict(message) => participant_error(StatusCode::CONFLICT, message),
+            Self::Unavailable => workspace_unavailable(),
+        }
+    }
+}
+
 #[async_trait]
 pub trait WorkspaceCatalog: Send + Sync {
     fn can_create(&self, actor: &Actor) -> bool;
@@ -204,24 +246,24 @@ pub trait WorkspaceCatalog: Send + Sync {
         actor: &Actor,
         workspace: Uuid,
         robot: Uuid,
-        alias: String,
-    ) -> Response;
+        alias: &str,
+    ) -> CatalogWrite;
 
     async fn change_member_as(
         &self,
         actor: &Actor,
         workspace: Uuid,
         input: UpdateWorkspaceMemberRequest,
-    ) -> Response;
+    ) -> CatalogWrite;
 
-    async fn create_workspace_as(&self, actor: &Actor, name: &str) -> Response;
+    async fn create_workspace_as(&self, actor: &Actor, name: &str) -> CatalogWrite<Uuid>;
 
     async fn assign_control_group_as(
         &self,
         actor: &Actor,
         workspace: Uuid,
         input: AssignWorkspaceControlGroupRequest,
-    ) -> Response;
+    ) -> CatalogWrite;
 
     // WHY: A deployment can limit when a workspace uses its robots. The server asks
     // before starting a session and every minute while one is open.
@@ -236,7 +278,7 @@ pub trait WorkspaceCatalog: Send + Sync {
     fn viewer_grants(&self) -> Arc<dyn ViewerGrantJournal>;
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 pub struct TokenOwner {
     pub issuer: String,
     pub subject: String,

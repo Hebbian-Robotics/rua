@@ -27,6 +27,7 @@ pub mod recording;
 mod run;
 pub mod run_telemetry;
 mod serve;
+pub use serve::RecordingArchiveStorage;
 mod so101;
 mod status;
 mod telemetry;

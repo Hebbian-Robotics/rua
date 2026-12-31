@@ -14,8 +14,8 @@ mod tokens;
 mod viewers;
 
 use crate::workspace_catalog::{
-    Actor, CatalogControlGroup, CatalogView, RobotIdentity, WorkspaceCatalogFactory,
-    workspace_unavailable,
+    Actor, CatalogControlGroup, CatalogView, CatalogWrite, CatalogWriteError, RobotIdentity,
+    WorkspaceCatalogFactory, workspace_unavailable,
 };
 pub(super) use catalog::Catalog;
 use identity::Provider as WorkspaceIdentityProvider;
@@ -33,8 +33,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use hebbian_contracts::{
-    AssignWorkspaceControlGroupRequest, ControllerDescriptor, CreateWorkspaceRequest,
-    MembershipChange, UpdateWorkspaceMemberRequest, WorkspaceAssignments, WorkspaceControlGroup,
+    AssignWorkspaceControlGroupRequest, AssignWorkspaceControlGroupResponse, ControllerDescriptor,
+    CreateWorkspaceRequest, CreateWorkspaceResponse, MembershipChange,
+    UpdateWorkspaceMemberRequest, WorkspaceAssignments, WorkspaceControlGroup,
     WorkspaceControlGroups, WorkspaceMembership, WorkspaceMemberships, WorkspaceRole,
     WorkspaceSummary,
 };
@@ -353,17 +354,16 @@ async fn read_database<T: Send + 'static>(
     tokio::task::spawn_blocking(move || database.read(operation)).await?
 }
 
-async fn use_database(
+async fn write_catalog<T: Send + 'static>(
     database: WorkspaceDatabase,
-    operation: impl FnOnce(&Connection) -> Result<Response> + Send + 'static,
-) -> Response {
-    match run_database_operation(database, operation).await {
-        Ok(response) => response,
-        Err(error) => {
+    operation: impl FnOnce(&Connection) -> Result<CatalogWrite<T>> + Send + 'static,
+) -> CatalogWrite<T> {
+    run_database_operation(database, operation)
+        .await
+        .unwrap_or_else(|error| {
             tracing::error!(%error, "Workspace database operation failed");
-            workspace_unavailable()
-        }
-    }
+            Err(CatalogWriteError::Unavailable)
+        })
 }
 
 async fn run_database_operation<T: Send + 'static>(
@@ -390,24 +390,12 @@ fn account_memberships(
     database: &Connection,
     actor: &Actor,
 ) -> Result<BTreeMap<String, WorkspaceRole>> {
-    let (issuer, subject) = match actor {
-        Actor::Account {
-            issuer,
-            subject,
-            operator: false,
-            ..
-        }
-        | Actor::ApiToken {
-            issuer, subject, ..
-        }
-        | Actor::ConnectedApp {
-            issuer, subject, ..
-        } => (issuer, subject),
-        Actor::Local | Actor::Account { operator: true, .. } => return Ok(BTreeMap::new()),
+    let Some((issuer, subject)) = actor.principal().filter(|_| !actor.is_operator()) else {
+        return Ok(BTreeMap::new());
     };
     let memberships = database.query_all(
         "SELECT workspace_id, role FROM workspace_memberships WHERE issuer = $1 AND subject = $2",
-        params![issuer.as_str(), subject.as_str()],
+        params![issuer, subject],
         |row| {
             let role = if row.get::<String>(1)? == "admin" {
                 WorkspaceRole::Admin
@@ -449,6 +437,8 @@ async fn change_member(
         .catalog
         .change_member(actor, issuer, workspace, input)
         .await
+        .map(|()| StatusCode::NO_CONTENT)
+        .into_response()
 }
 
 fn visible_workspaces(database: &Connection, actor: &Actor) -> Result<Vec<WorkspaceMembership>> {
@@ -493,12 +483,7 @@ async fn assignments(
         Ok(view) => view,
         Err(error) => return catalog_failure(&error),
     };
-    let visible: HashSet<_> = view
-        .workspaces
-        .iter()
-        .map(|membership| membership.workspace.id.as_str())
-        .collect();
-    let control_groups = view.assigned_control_groups(|workspace| visible.contains(workspace));
+    let control_groups = view.assigned_control_groups(|_| true);
     Json(WorkspaceAssignments {
         workspaces: view.workspaces,
         control_groups,
@@ -532,7 +517,19 @@ async fn create_workspace(
             "Enter a workspace name of 1 to 80 characters",
         );
     }
-    state.catalog.create_workspace(actor, name).await
+    state
+        .catalog
+        .create_workspace(actor, name)
+        .await
+        .map(|workspace| {
+            (
+                StatusCode::CREATED,
+                Json(CreateWorkspaceResponse {
+                    workspace_id: workspace.to_string(),
+                }),
+            )
+        })
+        .into_response()
 }
 
 fn read_assignments(
@@ -596,6 +593,16 @@ async fn workspace_control_groups(
 }
 
 impl CatalogView {
+    fn retain_visible_groups(&mut self) {
+        let visible: HashSet<_> = self
+            .workspaces
+            .iter()
+            .map(|membership| membership.workspace.id.as_str())
+            .collect();
+        self.control_groups
+            .retain(|group| visible.contains(group.workspace_id.as_str()));
+    }
+
     fn assigned_control_groups(
         &self,
         include_workspace: impl Fn(&str) -> bool,
@@ -640,4 +647,6 @@ async fn assign(
         .catalog
         .assign_control_group(actor, workspace, input, &controllers)
         .await
+        .map(|()| Json(AssignWorkspaceControlGroupResponse { assigned: true }))
+        .into_response()
 }
