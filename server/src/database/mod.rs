@@ -53,7 +53,7 @@ pub(crate) enum Connection<'database> {
     ),
 }
 
-pub(crate) fn sqlite_path() -> Option<PathBuf> {
+fn sqlite_path() -> Option<PathBuf> {
     match std::env::var("RUA_DATABASE_URL") {
         Ok(url) => url.strip_prefix("sqlite://").map(PathBuf::from),
         Err(std::env::VarError::NotPresent) => std::env::var_os("XDG_DATA_HOME")

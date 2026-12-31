@@ -1145,8 +1145,7 @@ pub(super) fn mount(
     let access =
         workspaces::Access::from_environment(address, workspace_identity, allow_unauthenticated)?;
     let enrollment = management.and_then(|store| store.enrollment());
-    let workspace_stores =
-        workspaces::configured_catalog(runtime, &access, workspace_catalog, database)?;
+    let workspace_stores = workspaces::configured_catalog(&access, workspace_catalog, database)?;
     let fleet = Arc::new(Fleet::default());
     let controllers = Arc::new(ControllerLifecycleManager {
         fleet: Arc::clone(&fleet),
@@ -1206,26 +1205,10 @@ fn recover_shared_camera_journal(
     if !credentials.supports_viewer_revocation() {
         return Ok(None);
     }
-    let grants = stores.catalog.viewer_grants()?;
-    // WHY: An external catalog must also revoke viewers connected before
-    // the server moved its grants out of the built-in database.
-    if stores.builtin_database.is_none()
-        && let Some(path) = crate::database::sqlite_path().filter(|path| path.exists())
-    {
-        let local = web::LocalViewerGrants::open(&path)?;
-        runtime.block_on(async {
-            use hebbian_rua_server::workspace_catalog::ViewerGrantJournal as _;
-            for (identity, rooms) in local.pending().await? {
-                grants.record(identity.clone(), rooms).await?;
-                local.finish(identity).await?;
-            }
-            anyhow::Ok(())
-        })?;
-    }
     runtime
         .block_on(web::SharedCameraJournal::recover(
             runtime,
-            grants,
+            stores.catalog.viewer_grants()?,
             credentials.clone(),
         ))
         .map(Some)

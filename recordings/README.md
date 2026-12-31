@@ -35,15 +35,11 @@ Read the joint order from each control group's `joint_names` in
 During a disconnect, `/server/state` retains the last readings for diagnosis
 with `sampled_unix_nano` set to null. The affected joint state topic pauses
 until live measurements resume.
-Earlier snapshots carried a shared list at the top level. The viewer
-uses it only when reading those recordings.
 
 The namespace is the configured name. For example, an arm named
 `left` records `/left/joint_states` and
 `/left/commanded_positions`. The measured state uses ROS 2 JointState.
-The sent setpoints use the recorder's JSON payload. Older recordings
-can carry measured state at `/arms/<name>/joint_states`. Readers of
-mixed archives should select the topic present in each file.
+The sent setpoints use the recorder's JSON payload.
 
 A recording session can include multiple jobs or none. Job events describe
 execution history. Dataset pipelines choose training intervals independently.
@@ -52,8 +48,8 @@ Joint positions are in radians and velocities in radians per second.
 Read `effort_unit` from each group's `/server/state` entry or the metadata
 of its `/<name>/joint_states` and `/server/control/<name>` channels.
 The value can be `newton_metres` or `percent_of_rated_load`. The recorder
-preserves the reported numbers. Treat a missing unit as unknown, including
-in earlier recordings. Unreported velocity or effort arrays are empty.
+preserves the reported numbers. Treat a missing unit as unknown.
+Unreported velocity or effort arrays are empty.
 
 An external observer can identify a [shared source frame](../docs/external-observation.md#match-readings-from-one-scene)
 with `source_frame_id`. Look for the same non-null UUID in the groups'

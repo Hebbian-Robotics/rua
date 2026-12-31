@@ -152,7 +152,6 @@ impl Access {
 }
 
 pub(super) fn configured_catalog(
-    runtime: &tokio::runtime::Handle,
     access: &Access,
     factory: Option<WorkspaceCatalogFactory>,
     database: Option<WorkspaceDatabase>,
@@ -173,16 +172,9 @@ pub(super) fn configured_catalog(
         };
         (Arc::new(database.clone()), Some(database))
     };
-    let tokens = catalog.account_tokens();
-    if builtin_database.is_none()
-        && let Some(path) = crate::database::sqlite_path().filter(|path| path.exists())
-    {
-        let source = WorkspaceDatabase::sqlite(&path)?;
-        runtime.block_on(tokens::move_local_tokens(source, tokens.as_ref()))?;
-    }
     Ok(WorkspaceStores {
+        tokens: catalog.account_tokens(),
         catalog,
-        tokens,
         builtin_database,
     })
 }

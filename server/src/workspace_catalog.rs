@@ -368,21 +368,6 @@ pub trait AccountTokenStore: Send + Sync {
 
     // INVARIANT: Deleting a missing token succeeds.
     async fn delete(&self, owner: TokenOwner, id: Uuid) -> anyhow::Result<()>;
-
-    // INVARIANT: Keeps the IDs and expiry of tokens a local database issued. A
-    // token already present is left unchanged.
-    async fn import(&self, tokens: Vec<IssuedAccountToken>) -> anyhow::Result<()>;
-}
-
-#[derive(Clone, Debug)]
-pub struct IssuedAccountToken {
-    pub id: Uuid,
-    pub owner: TokenOwner,
-    pub label: String,
-    pub digest: [u8; 32],
-    pub scope: AccountTokenScope,
-    // WHY: Unix epoch seconds, as account token metadata reports expiry.
-    pub expires_at: i64,
 }
 
 // WHY: Viewer grants are kept until revoked, so a restarted server can revoke

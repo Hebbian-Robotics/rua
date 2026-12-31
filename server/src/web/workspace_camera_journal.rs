@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, ensure};
@@ -12,7 +11,7 @@ use sqlx_postgres::PgConnection;
 use tokio::runtime::Handle;
 
 use super::{SHARED_VIEWER_JOIN_WINDOW, revoke_shared_viewer};
-use crate::database::{Connection, Database, params, postgres};
+use crate::database::{Database, params, postgres};
 use crate::workspace_catalog::ViewerGrantJournal;
 
 // WHY: Coalesce recovery reads by room. Keep checking for late joins at the
@@ -180,7 +179,6 @@ impl JournalLock {
                 // before acquisition so the pool can never lend out this lock.
                 let (session, acquired) = postgres::wait(async {
                     let mut session = postgres_database.pool.acquire().await?.detach();
-                    // WHY: Keep the original lock for unscoped databases across upgrades.
                     let lock = match database.namespace() {
                         Some(namespace) => query_scalar::<_, bool>(
                             "SELECT pg_try_advisory_lock(hashtextextended('rua/viewer-grants/' || $1, 0))",
@@ -207,21 +205,19 @@ impl JournalLock {
     }
 }
 
-pub struct LocalViewerGrants {
+pub(crate) struct LocalViewerGrants {
     database: Database,
     lock: Arc<JournalLock>,
 }
 
 impl LocalViewerGrants {
-    pub fn open(workspace_database: &Path) -> Result<Self> {
+    #[cfg(test)]
+    pub(super) fn open(workspace_database: &std::path::Path) -> Result<Self> {
         Self::from_database(Database::sqlite(workspace_database)?)
     }
 
     pub(crate) fn from_database(database: Database) -> Result<Self> {
         let lock = Arc::new(JournalLock::acquire(&database)?);
-        if let Database::Sqlite(path) = &database {
-            move_previous_grants(&database, path)?;
-        }
         Ok(Self { database, lock })
     }
 
@@ -237,43 +233,6 @@ impl LocalViewerGrants {
         })
         .await?
     }
-}
-
-// WHY: Older servers recorded viewer grants in an adjacent SQLite file.
-// Only clear it after the new records commit. Repeating the copy after a
-// crash merges rooms without losing either journal's pending revocations.
-fn move_previous_grants(database: &Database, path: &Path) -> Result<()> {
-    let previous_path = path.with_extension("camera-viewers.sqlite3");
-    if !previous_path.try_exists()? {
-        return Ok(());
-    }
-    let previous = rusqlite::Connection::open_with_flags(
-        previous_path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )?;
-    let mut statement = previous.prepare("SELECT identity, rooms FROM viewer_grants")?;
-    let mut rows = statement.query([])?;
-    database.write(|connection| {
-        while let Some(row) = rows.next()? {
-            let identity: String = row.get(0)?;
-            let rooms = serde_json::from_str(&row.get::<_, String>(1)?)?;
-            record_rooms(connection, &identity, &rooms)?;
-        }
-        Ok(())
-    })?;
-    previous.execute("DELETE FROM viewer_grants", [])?;
-    Ok(())
-}
-
-fn record_rooms(connection: &Connection, identity: &str, rooms: &BTreeSet<String>) -> Result<()> {
-    for room in rooms {
-        connection.execute(
-            "INSERT INTO rua_viewer_grants (identity, room) VALUES ($1, $2)
-             ON CONFLICT DO NOTHING",
-            params![identity, room],
-        )?;
-    }
-    Ok(())
 }
 
 #[async_trait]
@@ -298,7 +257,16 @@ impl ViewerGrantJournal for LocalViewerGrants {
 
     async fn record(&self, identity: String, rooms: BTreeSet<String>) -> Result<()> {
         self.run(move |database| {
-            database.write(|connection| record_rooms(connection, &identity, &rooms))
+            database.write(|connection| {
+                for room in rooms {
+                    connection.execute(
+                        "INSERT INTO rua_viewer_grants (identity, room) VALUES ($1, $2)
+                         ON CONFLICT DO NOTHING",
+                        params![identity, room],
+                    )?;
+                }
+                Ok(())
+            })
         })
         .await
     }
