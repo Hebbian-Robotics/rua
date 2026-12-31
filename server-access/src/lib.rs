@@ -365,9 +365,7 @@ impl Credentials {
     pub async fn announce_recording(&self, room: &str, recording: bool) -> Result<(), AccessError> {
         let client = self.room_client();
         tokio::time::timeout(Duration::from_secs(10), async {
-            client
-                .create_room(room, CreateRoomOptions::default())
-                .await?;
+            Box::pin(client.create_room(room, CreateRoomOptions::default())).await?;
             client
                 .update_room_metadata(
                     room,

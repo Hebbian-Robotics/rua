@@ -49,8 +49,8 @@
     "name": "camera-capture-protocol",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "5e95ee9214f7b3390e970403b31d2487f5899d52",
-    "directory": "sources/livekit-cameras-5e95ee9214f7",
+    "commit": "102b506cfc1542c9abf466047e7892de96c774d4",
+    "directory": "sources/livekit-cameras-102b506cfc15",
     "files": [
       "LICENSE"
     ]
@@ -59,8 +59,8 @@
     "name": "camera-frame-store",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "5e95ee9214f7b3390e970403b31d2487f5899d52",
-    "directory": "sources/livekit-cameras-5e95ee9214f7",
+    "commit": "102b506cfc1542c9abf466047e7892de96c774d4",
+    "directory": "sources/livekit-cameras-102b506cfc15",
     "files": [
       "LICENSE"
     ]
@@ -69,8 +69,8 @@
     "name": "camera-media",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "5e95ee9214f7b3390e970403b31d2487f5899d52",
-    "directory": "sources/livekit-cameras-5e95ee9214f7",
+    "commit": "102b506cfc1542c9abf466047e7892de96c774d4",
+    "directory": "sources/livekit-cameras-102b506cfc15",
     "files": [
       "LICENSE"
     ]
@@ -79,8 +79,8 @@
     "name": "camera-recording",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "5e95ee9214f7b3390e970403b31d2487f5899d52",
-    "directory": "sources/livekit-cameras-5e95ee9214f7",
+    "commit": "102b506cfc1542c9abf466047e7892de96c774d4",
+    "directory": "sources/livekit-cameras-102b506cfc15",
     "files": [
       "LICENSE"
     ]
@@ -89,8 +89,8 @@
     "name": "cameras",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "5e95ee9214f7b3390e970403b31d2487f5899d52",
-    "directory": "sources/livekit-cameras-5e95ee9214f7",
+    "commit": "102b506cfc1542c9abf466047e7892de96c774d4",
+    "directory": "sources/livekit-cameras-102b506cfc15",
     "files": [
       "LICENSE"
     ]
@@ -166,10 +166,10 @@
   },
   {
     "name": "livekit",
-    "version": "0.13.0",
+    "version": "0.15.0",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "505e01afc625ccc18dd49ed6542d7afb8e74c772",
-    "directory": "sources/livekit-505e01afc625",
+    "commit": "3e9c6ef26537d11623a56729ffb56f42cccfe2a0",
+    "directory": "sources/livekit-3e9c6ef26537",
     "files": [
       "LICENSE",
       "NOTICE"
@@ -177,10 +177,10 @@
   },
   {
     "name": "livekit-api",
-    "version": "0.12.1",
+    "version": "0.12.3",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "505e01afc625ccc18dd49ed6542d7afb8e74c772",
-    "directory": "sources/livekit-505e01afc625",
+    "commit": "3e9c6ef26537d11623a56729ffb56f42cccfe2a0",
+    "directory": "sources/livekit-3e9c6ef26537",
     "files": [
       "LICENSE",
       "NOTICE"
@@ -190,8 +190,8 @@
     "name": "livekit-camera-frames",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "5e95ee9214f7b3390e970403b31d2487f5899d52",
-    "directory": "sources/livekit-cameras-5e95ee9214f7",
+    "commit": "102b506cfc1542c9abf466047e7892de96c774d4",
+    "directory": "sources/livekit-cameras-102b506cfc15",
     "files": [
       "LICENSE"
     ]
@@ -200,8 +200,8 @@
     "name": "livekit-camera-invite",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "5e95ee9214f7b3390e970403b31d2487f5899d52",
-    "directory": "sources/livekit-cameras-5e95ee9214f7",
+    "commit": "102b506cfc1542c9abf466047e7892de96c774d4",
+    "directory": "sources/livekit-cameras-102b506cfc15",
     "files": [
       "LICENSE"
     ]
@@ -210,8 +210,8 @@
     "name": "livekit-camera-publisher",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "5e95ee9214f7b3390e970403b31d2487f5899d52",
-    "directory": "sources/livekit-cameras-5e95ee9214f7",
+    "commit": "102b506cfc1542c9abf466047e7892de96c774d4",
+    "directory": "sources/livekit-cameras-102b506cfc15",
     "files": [
       "LICENSE"
     ]
@@ -220,8 +220,8 @@
     "name": "livekit-camera-recorder",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "5e95ee9214f7b3390e970403b31d2487f5899d52",
-    "directory": "sources/livekit-cameras-5e95ee9214f7",
+    "commit": "102b506cfc1542c9abf466047e7892de96c774d4",
+    "directory": "sources/livekit-cameras-102b506cfc15",
     "files": [
       "LICENSE"
     ]
@@ -230,18 +230,18 @@
     "name": "livekit-camera-room",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "5e95ee9214f7b3390e970403b31d2487f5899d52",
-    "directory": "sources/livekit-cameras-5e95ee9214f7",
+    "commit": "102b506cfc1542c9abf466047e7892de96c774d4",
+    "directory": "sources/livekit-cameras-102b506cfc15",
     "files": [
       "LICENSE"
     ]
   },
   {
     "name": "livekit-common",
-    "version": "0.2.2",
+    "version": "0.2.4",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "505e01afc625ccc18dd49ed6542d7afb8e74c772",
-    "directory": "sources/livekit-505e01afc625",
+    "commit": "3e9c6ef26537d11623a56729ffb56f42cccfe2a0",
+    "directory": "sources/livekit-3e9c6ef26537",
     "files": [
       "LICENSE",
       "NOTICE"
@@ -249,10 +249,10 @@
   },
   {
     "name": "livekit-data-stream",
-    "version": "0.3.2",
+    "version": "0.3.4",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "505e01afc625ccc18dd49ed6542d7afb8e74c772",
-    "directory": "sources/livekit-505e01afc625",
+    "commit": "3e9c6ef26537d11623a56729ffb56f42cccfe2a0",
+    "directory": "sources/livekit-3e9c6ef26537",
     "files": [
       "LICENSE",
       "NOTICE"
@@ -260,10 +260,10 @@
   },
   {
     "name": "livekit-datatrack",
-    "version": "0.3.2",
+    "version": "0.5.0",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "505e01afc625ccc18dd49ed6542d7afb8e74c772",
-    "directory": "sources/livekit-505e01afc625",
+    "commit": "3e9c6ef26537d11623a56729ffb56f42cccfe2a0",
+    "directory": "sources/livekit-3e9c6ef26537",
     "files": [
       "LICENSE",
       "NOTICE"
@@ -282,10 +282,10 @@
   },
   {
     "name": "livekit-protocol",
-    "version": "0.11.0",
+    "version": "0.13.0",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "505e01afc625ccc18dd49ed6542d7afb8e74c772",
-    "directory": "sources/livekit-505e01afc625",
+    "commit": "3e9c6ef26537d11623a56729ffb56f42cccfe2a0",
+    "directory": "sources/livekit-3e9c6ef26537",
     "files": [
       "LICENSE",
       "NOTICE"
@@ -304,10 +304,10 @@
   },
   {
     "name": "livekit-rpc",
-    "version": "0.4.2",
+    "version": "0.4.4",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "505e01afc625ccc18dd49ed6542d7afb8e74c772",
-    "directory": "sources/livekit-505e01afc625",
+    "commit": "3e9c6ef26537d11623a56729ffb56f42cccfe2a0",
+    "directory": "sources/livekit-3e9c6ef26537",
     "files": [
       "LICENSE",
       "NOTICE"
@@ -315,10 +315,10 @@
   },
   {
     "name": "livekit-signaling",
-    "version": "0.4.1",
+    "version": "0.4.3",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "505e01afc625ccc18dd49ed6542d7afb8e74c772",
-    "directory": "sources/livekit-505e01afc625",
+    "commit": "3e9c6ef26537d11623a56729ffb56f42cccfe2a0",
+    "directory": "sources/livekit-3e9c6ef26537",
     "files": [
       "LICENSE",
       "NOTICE"
@@ -326,10 +326,10 @@
   },
   {
     "name": "livekit-token",
-    "version": "0.6.1",
+    "version": "0.6.3",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "505e01afc625ccc18dd49ed6542d7afb8e74c772",
-    "directory": "sources/livekit-505e01afc625",
+    "commit": "3e9c6ef26537d11623a56729ffb56f42cccfe2a0",
+    "directory": "sources/livekit-3e9c6ef26537",
     "files": [
       "LICENSE",
       "NOTICE"
