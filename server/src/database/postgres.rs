@@ -24,10 +24,13 @@ fn runtime() -> Result<&'static Runtime> {
         .map_err(|error| anyhow::anyhow!("Database runtime: {error}"))
 }
 
-pub(crate) fn pool(url: &str, limit: u32) -> Result<PgPool> {
+pub fn pool(url: &str, limit: u32) -> Result<PgPool> {
     let _guard = runtime()?.enter();
     Ok(PgPoolOptions::new()
         .max_connections(limit)
+        // WHY: Idle sessions occupy a server connection on session poolers.
+        .idle_timeout(Duration::from_secs(60))
+        .acquire_slow_threshold(Duration::from_millis(250))
         .acquire_timeout(Duration::from_secs(4))
         .connect_lazy_with(options(url)?))
 }

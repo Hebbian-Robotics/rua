@@ -1164,7 +1164,7 @@ pub(super) fn mount(
         require_controller_membership,
         recording_archive,
         history: super::ServerHistory::from_environment(runtime)?,
-        adoption: workspace_stores.adoption(),
+        adoption: workspaces::Adoption(workspace_stores.builtin_database.clone()),
     });
     let listener = health_routes().merge(
         Router::new()
@@ -1216,28 +1216,22 @@ fn recover_shared_camera_journal(
     if !credentials.supports_viewer_revocation() {
         return Ok(None);
     }
-    let grants = if let Some(grants) = stores.viewer_grants() {
-        // WHY: Earlier servers kept viewer grants in the local workspace
-        // database. Moving them lets recovery revoke viewers connected before
-        // the server moved to an external catalog.
-        if let Some(path) = crate::database::sqlite_path().filter(|path| path.exists()) {
-            let local = web::LocalViewerGrants::open(&path)?;
-            runtime.block_on(async {
-                use hebbian_rua_server::workspace_catalog::ViewerGrantJournal as _;
-                for (identity, rooms) in local.pending().await? {
-                    grants.record(identity.clone(), rooms).await?;
-                    local.finish(identity).await?;
-                }
-                anyhow::Ok(())
-            })?;
-        }
-        grants
-    } else {
-        let database = stores
-            .database()
-            .context("Missing database for shared camera recovery")?;
-        Arc::new(web::LocalViewerGrants::from_database(database)?)
-    };
+    let grants = stores.catalog.viewer_grants()?;
+    // WHY: An external catalog must also revoke viewers connected before
+    // the server moved its grants out of the built-in database.
+    if stores.builtin_database.is_none()
+        && let Some(path) = crate::database::sqlite_path().filter(|path| path.exists())
+    {
+        let local = web::LocalViewerGrants::open(&path)?;
+        runtime.block_on(async {
+            use hebbian_rua_server::workspace_catalog::ViewerGrantJournal as _;
+            for (identity, rooms) in local.pending().await? {
+                grants.record(identity.clone(), rooms).await?;
+                local.finish(identity).await?;
+            }
+            anyhow::Ok(())
+        })?;
+    }
     runtime
         .block_on(web::SharedCameraJournal::recover(
             runtime,

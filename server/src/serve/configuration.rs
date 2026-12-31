@@ -244,7 +244,7 @@ pub(crate) fn check_setup(
     Ok(())
 }
 
-pub(super) fn serve(
+pub(crate) fn serve(
     mut arguments: ServeArguments,
     web: &WebSettings,
     extensions: crate::ServerExtensions,

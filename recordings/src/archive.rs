@@ -315,6 +315,11 @@ impl ArchiveNamespace {
         Ok(Self(self.0.join(segment)))
     }
 
+    #[must_use]
+    pub fn as_path(&self) -> &ObjectPath {
+        &self.0
+    }
+
     pub fn open(self, store: Arc<dyn ObjectStore>) -> RecordingArchive {
         RecordingArchive {
             store,

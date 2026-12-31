@@ -560,6 +560,11 @@ pub(crate) fn run_supervised(
         recording_archive,
         ..
     } = extensions;
+    let recording_archive = match recording_archive {
+        Some(configure) => configure()?,
+        None => crate::RecordingArchiveStorage::s3_from_environment()?
+            .map(|storage| storage.into_factory(None)),
+    };
     let archive_routes = management
         .as_ref()
         .map(|_| trace_archives::trace_archive_routes(recording_archive.clone()))

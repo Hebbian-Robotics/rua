@@ -13,7 +13,7 @@ use hebbian_contracts::{
 };
 use hebbian_rua_server::web::TelemetrySource;
 use hebbian_rua_server::workspace_catalog::{
-    AccountTokenStore, Actor, CatalogView, ViewerGrantJournal, WorkspaceCatalog,
+    AccountTokenStore, Actor, CatalogView, CatalogWrite, ViewerGrantJournal, WorkspaceCatalog,
 };
 use uuid::Uuid;
 
@@ -57,7 +57,14 @@ impl WorkspaceCatalog for OpeningHours {
         unreachable!()
     }
 
-    async fn set_alias(&self, _: &Actor, _: Uuid, _: Uuid, _: String) -> Response {
+    async fn set_alias(
+        &self,
+        _: &Actor,
+        _: Uuid,
+        _: Uuid,
+        _: &str,
+        _: &[ControllerDescriptor],
+    ) -> CatalogWrite {
         unreachable!()
     }
 
@@ -66,11 +73,11 @@ impl WorkspaceCatalog for OpeningHours {
         _: &Actor,
         _: Uuid,
         _: UpdateWorkspaceMemberRequest,
-    ) -> Response {
+    ) -> CatalogWrite {
         unreachable!()
     }
 
-    async fn create_workspace_as(&self, _: &Actor, _: &str) -> Response {
+    async fn create_workspace_as(&self, _: &Actor, _: &str) -> CatalogWrite<Uuid> {
         unreachable!()
     }
 
@@ -79,7 +86,8 @@ impl WorkspaceCatalog for OpeningHours {
         _: &Actor,
         _: Uuid,
         _: AssignWorkspaceControlGroupRequest,
-    ) -> Response {
+        _: &[ControllerDescriptor],
+    ) -> CatalogWrite {
         unreachable!()
     }
 
@@ -87,7 +95,7 @@ impl WorkspaceCatalog for OpeningHours {
         unreachable!()
     }
 
-    fn viewer_grants(&self) -> Arc<dyn ViewerGrantJournal> {
+    fn viewer_grants(&self) -> anyhow::Result<Arc<dyn ViewerGrantJournal>> {
         unreachable!()
     }
 }
@@ -125,7 +133,7 @@ impl Lab {
         let caller = SessionCaller {
             workspace_id: "lab".into(),
             account: None,
-            catalog: Catalog::external(Arc::clone(&self.hours) as Arc<dyn WorkspaceCatalog>),
+            catalog: self.hours.clone(),
         };
         let connection = self
             .service

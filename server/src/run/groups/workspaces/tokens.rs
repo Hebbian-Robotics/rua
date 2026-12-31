@@ -230,15 +230,8 @@ async fn revoke_api(
     }
 }
 
-fn scope_name(scope: TokenScope) -> &'static str {
-    match scope {
-        TokenScope::Read => "read",
-        TokenScope::Control => "control",
-    }
-}
-
 fn parse_scope(name: &str) -> TokenScope {
-    if name == "control" {
+    if name == TokenScope::Control.as_str() {
         TokenScope::Control
     } else {
         TokenScope::Read
@@ -306,7 +299,7 @@ impl AccountTokenStore for BuiltInAccountTokens {
                     token.owner.subject,
                     token.label,
                     token.digest.as_slice(),
-                    scope_name(token.scope),
+                    token.scope.as_str(),
                     expires_at,
                     now,
                     token.active_limit
@@ -345,7 +338,7 @@ impl AccountTokenStore for BuiltInAccountTokens {
                         token.owner.subject,
                         token.label,
                         token.digest.as_slice(),
-                        scope_name(token.scope),
+                        token.scope.as_str(),
                         token.expires_at
                     ],
                 )?;

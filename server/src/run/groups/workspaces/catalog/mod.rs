@@ -1,114 +1,41 @@
 mod robots;
 
 use crate::database::{Connection, params};
-use crate::workspace_catalog::{RobotAccess, RobotLookup, WorkspaceCatalog};
-use anyhow::{Context, Result};
-use axum::Json;
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
-use hebbian_contracts::{
-    AssignWorkspaceControlGroupRequest, AssignWorkspaceControlGroupResponse, ControllerDescriptor,
-    CreateWorkspaceResponse, WorkspaceRole,
-};
+use crate::workspace_catalog::{AccountTokenStore, ViewerGrantJournal, WorkspaceCatalog};
+use anyhow::Result;
+use hebbian_contracts::{AssignWorkspaceControlGroupRequest, ControllerDescriptor, WorkspaceRole};
 use std::sync::Arc;
-use std::time::Duration;
 use uuid::Uuid;
 
 use super::{
-    Actor, CatalogControlGroup, CatalogView, MembershipChange, UpdateWorkspaceMemberRequest,
-    WorkspaceDatabase, account_memberships, participant_error, read_assignments, use_database,
-    visible_workspaces,
+    Actor, CatalogView, CatalogWrite, CatalogWriteError, MembershipChange,
+    UpdateWorkspaceMemberRequest, WorkspaceDatabase, account_memberships, read_assignments,
+    visible_workspaces, write_catalog,
 };
 
-const ROBOT_ACCESS_DEADLINE: Duration = Duration::from_secs(10);
-
-#[derive(Clone)]
-pub(in crate::run::groups) struct Catalog(Backend);
-
-#[derive(Clone)]
-enum Backend {
-    BuiltIn(WorkspaceDatabase),
-    External(Arc<dyn WorkspaceCatalog>),
-}
-
-impl Catalog {
-    pub(super) fn builtin_database(&self) -> Option<WorkspaceDatabase> {
-        match &self.0 {
-            Backend::BuiltIn(database) => Some(database.clone()),
-            Backend::External(_) => None,
-        }
+#[async_trait::async_trait]
+impl WorkspaceCatalog for WorkspaceDatabase {
+    fn account_tokens(&self) -> Arc<dyn AccountTokenStore> {
+        Arc::new(super::tokens::BuiltInAccountTokens(self.clone()))
     }
 
-    pub(super) fn built_in(database: WorkspaceDatabase) -> Self {
-        Self(Backend::BuiltIn(database))
+    fn viewer_grants(&self) -> Result<Arc<dyn ViewerGrantJournal>> {
+        Ok(Arc::new(crate::web::LocalViewerGrants::from_database(
+            self.clone(),
+        )?))
     }
 
-    // WHY: A local catalog gave each controller a robot ID before robots were
-    // recorded. The first record adopts it, so aliases and bookmarks survive.
-    pub(super) fn existing_robot_id(&self, controller: &str) -> Result<Option<String>> {
-        let Backend::BuiltIn(database) = &self.0 else {
-            return Ok(None);
-        };
-        database.read(|connection| {
-            connection.query_optional(
-                "SELECT id FROM workspace_robots WHERE controller_id = $1",
-                params![controller],
-                |row| row.get(0),
-            )
-        })
+    fn can_create(&self, actor: &Actor) -> bool {
+        actor.is_operator()
     }
 
-    pub(in crate::run::groups) fn external(catalog: Arc<dyn WorkspaceCatalog>) -> Self {
-        Self(Backend::External(catalog))
-    }
-
-    pub(in crate::run::groups) async fn robot_access(
-        &self,
-        workspace: &str,
-    ) -> Result<RobotAccess> {
-        match &self.0 {
-            // WHY: A catalog that never answers would hold up every later connection
-            // and stop the checks on an open session.
-            Backend::External(catalog) => {
-                tokio::time::timeout(ROBOT_ACCESS_DEADLINE, catalog.robot_access(workspace))
-                    .await
-                    .context("The workspace catalog took too long to answer")?
-            }
-            Backend::BuiltIn(_) => Ok(RobotAccess::Allowed),
-        }
-    }
-
-    pub(super) fn can_create(&self, actor: &Actor) -> bool {
-        match &self.0 {
-            Backend::External(catalog) => catalog.can_create(actor),
-            Backend::BuiltIn(_) => actor.is_operator(),
-        }
-    }
-
-    pub(super) async fn robot_route(
+    async fn view(
         &self,
         actor: &Actor,
         controllers: &[ControllerDescriptor],
-        robot: Uuid,
-    ) -> Result<RobotLookup> {
-        match &self.0 {
-            Backend::External(catalog) => catalog.robot_route(actor, controllers, robot).await,
-            Backend::BuiltIn(_) => Ok(self
-                .view(actor.clone(), controllers)
-                .await?
-                .into_robot_route(robot)),
-        }
-    }
-
-    pub(super) async fn view(
-        &self,
-        actor: Actor,
-        controllers: &[ControllerDescriptor],
     ) -> Result<CatalogView> {
-        let database = match &self.0 {
-            Backend::External(catalog) => return catalog.view(&actor, controllers).await,
-            Backend::BuiltIn(database) => database.clone(),
-        };
+        let database = self.clone();
+        let actor = actor.clone();
         let controllers = controllers.to_vec();
         tokio::task::spawn_blocking(move || {
             // WHY: Routine authorization checks should not acquire the fleet write lock.
@@ -129,31 +56,27 @@ impl Catalog {
         .await?
     }
 
-    pub(super) async fn change_member(
+    async fn change_member_as(
         &self,
-        actor: Actor,
-        issuer: String,
+        actor: &Actor,
         workspace: Uuid,
         input: UpdateWorkspaceMemberRequest,
-    ) -> Response {
-        let database = match &self.0 {
-            Backend::BuiltIn(database) => database.clone(),
-            Backend::External(catalog) => {
-                return catalog.change_member_as(&actor, workspace, input).await;
-            }
-        };
+    ) -> CatalogWrite {
+        let actor = actor.clone();
         let workspace = workspace.to_string();
-        use_database(database, move |connection| {
+        write_catalog(self.clone(), move |connection| {
+            let Actor::Account { issuer, .. } = &actor else {
+                return Ok(Err(CatalogWriteError::Forbidden("Sign in to manage workspace members")));
+            };
             if !actor.is_operator()
                 && !matches!(
                     account_memberships(connection, &actor)?.get(&workspace),
                     Some(WorkspaceRole::Admin)
                 )
             {
-                return Ok(participant_error(
-                    StatusCode::FORBIDDEN,
+                return Ok(Err(CatalogWriteError::Forbidden(
                     "Workspace administrator permission required",
-                ));
+                )));
             }
             match input.role {
                 MembershipChange::Admin | MembershipChange::Member => {
@@ -169,7 +92,7 @@ impl Catalog {
                         params![issuer, input.subject, role, workspace],
                     )?;
                     if changed == 0 {
-                        return Ok(participant_error(StatusCode::NOT_FOUND, "Workspace unavailable"));
+                        return Ok(Err(CatalogWriteError::NotFound("Workspace unavailable")));
                     }
                 }
                 MembershipChange::Remove => {
@@ -194,64 +117,42 @@ impl Catalog {
                     params![workspace, issuer, input.subject],
                 )?;
             }
-            Ok(StatusCode::NO_CONTENT.into_response())
+            Ok(Ok(()))
         })
         .await
     }
 
-    pub(super) async fn create_workspace(&self, actor: Actor, name: String) -> Response {
-        let database = match &self.0 {
-            Backend::BuiltIn(database) => database.clone(),
-            Backend::External(catalog) => return catalog.create_workspace_as(&actor, &name).await,
-        };
-        use_database(database, move |database| {
+    async fn create_workspace_as(&self, _actor: &Actor, name: &str) -> CatalogWrite<Uuid> {
+        let name = name.to_owned();
+        write_catalog(self.clone(), move |database| {
             let workspace = Uuid::new_v4();
             database.execute(
                 "INSERT INTO workspaces (id, name) VALUES ($1, $2)",
                 params![workspace.to_string(), name],
             )?;
-            Ok((
-                StatusCode::CREATED,
-                Json(CreateWorkspaceResponse {
-                    workspace_id: workspace.to_string(),
-                }),
-            )
-                .into_response())
+            Ok(Ok(workspace))
         })
         .await
     }
 
-    pub(super) async fn assign_control_group(
+    async fn assign_control_group_as(
         &self,
-        actor: Actor,
+        actor: &Actor,
         workspace: Uuid,
         input: AssignWorkspaceControlGroupRequest,
         controllers: &[ControllerDescriptor],
-    ) -> Response {
-        let database = match &self.0 {
-            Backend::BuiltIn(database) if actor.is_operator() => database.clone(),
-            // INVARIANT: External hardware allocation is authorized by the catalog's
-            // organizer grant in the same transaction as the assignment.
-            Backend::External(catalog) if matches!(actor, Actor::Account { .. }) => {
-                return catalog
-                    .assign_control_group_as(&actor, workspace, input)
-                    .await;
-            }
-            Backend::BuiltIn(_) | Backend::External(_) => {
-                return participant_error(
-                    StatusCode::FORBIDDEN,
-                    "An instance operator or signed-in inventory organizer must assign the control group",
-                );
-            }
-        };
+    ) -> CatalogWrite {
+        if !actor.is_operator() {
+            return Err(super::assignment_forbidden());
+        }
         if !controllers.iter().any(|controller| {
             controller
                 .control_group_ids
                 .contains(&input.control_group_id)
         }) {
-            return participant_error(StatusCode::NOT_FOUND, "Control group unavailable");
+            return Err(CatalogWriteError::NotFound("Control group unavailable"));
         }
-        use_database(database, move |database| {
+        write_catalog(self.clone(), move |database| {
             let workspace_id = workspace.to_string();
             if database
                 .query_optional(
@@ -261,10 +162,7 @@ impl Catalog {
                 )?
                 .is_none()
             {
-                return Ok(participant_error(
-                    StatusCode::NOT_FOUND,
-                    "Workspace unavailable",
-                ));
+                return Ok(Err(CatalogWriteError::NotFound("Workspace unavailable")));
             }
             // INVARIANT: Moving a controller away and back must never restore
             // an old pairing code. An idempotent assignment keeps it valid.
@@ -280,7 +178,50 @@ impl Catalog {
                  ON CONFLICT (arm_id) DO UPDATE SET workspace_id = excluded.workspace_id",
                 params![input.control_group_id, workspace_id],
             )?;
-            Ok(Json(AssignWorkspaceControlGroupResponse { assigned: true }).into_response())
+            Ok(Ok(()))
+        })
+        .await
+    }
+
+    async fn set_alias(
+        &self,
+        actor: &Actor,
+        workspace: Uuid,
+        robot_id: Uuid,
+        alias: &str,
+        controllers: &[ControllerDescriptor],
+    ) -> CatalogWrite {
+        let actor = actor.clone();
+        let controllers = controllers.to_vec();
+        let alias = alias.to_owned();
+        write_catalog(self.clone(), move |database| {
+            let workspace = workspace.to_string();
+            let robot_id = robot_id.to_string();
+            let view = local_view(database, &actor, &controllers)?;
+            if !view
+                .robots
+                .iter()
+                .any(|robot| robot.id == robot_id && robot.workspace_id == workspace)
+            {
+                return Ok(Err(CatalogWriteError::NotFound("Robot unavailable")));
+            }
+            let (issuer, subject) = actor.principal().unwrap_or_default();
+            let conflict: bool = database.query_row(
+                "SELECT EXISTS(SELECT 1 FROM robot_aliases WHERE workspace_id = $1 AND issuer = $2
+                 AND subject = $3 AND alias = $4 AND robot_id <> $5)",
+                params![workspace, issuer, subject, alias, robot_id],
+                |row| row.get(0),
+            )?;
+            if conflict {
+                return Ok(Err(CatalogWriteError::Conflict("Choose a different robot alias")));
+            }
+            database.execute(
+                "INSERT INTO robot_aliases (workspace_id, robot_id, issuer, subject, alias)
+                 VALUES ($1, $2, $3, $4, $5)
+                 ON CONFLICT (workspace_id, robot_id, issuer, subject) DO UPDATE SET alias = excluded.alias",
+                params![workspace, robot_id, issuer, subject, alias],
+            )?;
+            Ok(Ok(()))
         })
         .await
     }
@@ -291,20 +232,11 @@ fn local_view(
     actor: &Actor,
     controllers: &[ControllerDescriptor],
 ) -> Result<CatalogView> {
-    let workspaces = visible_workspaces(database, actor)?;
-    let control_groups: Vec<CatalogControlGroup> = read_assignments(database, controllers)?
-        .into_iter()
-        .filter(|control_group| {
-            workspaces
-                .iter()
-                .any(|membership| membership.workspace.id == control_group.workspace_id)
-        })
-        .collect();
-    let mut view = CatalogView {
-        workspaces,
-        control_groups,
-        robots: Vec::new(),
-    };
+    let mut view = CatalogView::new(
+        visible_workspaces(database, actor)?,
+        read_assignments(database, controllers)?,
+        Vec::new(),
+    );
     view.robots = robots::read_identities(database, actor, controllers, &view)?;
     Ok(view)
 }
@@ -313,12 +245,40 @@ fn local_view(
 mod tests {
     use super::*;
     use crate::controller_pairing::{PairingSource, pending_enrollment_code, seed_enrollment};
+    use anyhow::Context;
+
+    #[test]
+    fn stale_inventory_cannot_route_a_robot_after_membership_removal() {
+        use crate::workspace_catalog::{CatalogControlGroup, RobotIdentity, RobotLookup};
+        let robot = Uuid::new_v4();
+        let view = CatalogView::new(
+            Vec::new(),
+            vec![CatalogControlGroup {
+                id: "arm".into(),
+                name: "Arm".into(),
+                workspace_id: "lab".into(),
+                controller_id: "bench".into(),
+                server_control_group: "left".into(),
+            }],
+            vec![RobotIdentity {
+                id: robot.to_string(),
+                workspace_id: "lab".into(),
+                controller_id: "offline".into(),
+                location_name: None,
+                alias: None,
+            }],
+        );
+        assert!(view.control_groups.is_empty());
+        assert!(matches!(
+            view.into_robot_route(robot),
+            RobotLookup::Missing(_)
+        ));
+    }
 
     #[tokio::test]
     async fn a_workspace_transfer_permanently_invalidates_the_pending_code() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let database = WorkspaceDatabase::sqlite(&directory.path().join("test.sqlite3"))?;
-        let catalog = Catalog::built_in(database.clone());
         let request = Uuid::new_v4();
         let controller = "bench";
         seed_enrollment(&database, controller, request)?;
@@ -333,8 +293,8 @@ mod tests {
             robot_id: None,
         }];
         let assign = |workspace| {
-            catalog.assign_control_group(
-                Actor::Local,
+            database.assign_control_group_as(
+                &Actor::Local,
                 workspace,
                 AssignWorkspaceControlGroupRequest {
                     control_group_id: controller.to_owned(),
@@ -343,19 +303,14 @@ mod tests {
             )
         };
         let original = super::super::DEFAULT_WORKSPACE;
-        assert_eq!(assign(original).await.status(), StatusCode::OK);
+        assign(original).await.unwrap();
         assert!(pending()?.is_some_and(|current| current == code));
-        let response = catalog
-            .create_workspace(Actor::Local, "Lab".to_owned())
-            .await;
-        assert_eq!(response.status(), StatusCode::CREATED);
-        let created: CreateWorkspaceResponse =
-            serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 4096).await?)?;
-        assert_eq!(
-            assign(created.workspace_id.parse()?).await.status(),
-            StatusCode::OK
-        );
-        assert_eq!(assign(original).await.status(), StatusCode::OK);
+        let created = database
+            .create_workspace_as(&Actor::Local, "Lab")
+            .await
+            .unwrap();
+        assign(created).await.unwrap();
+        assign(original).await.unwrap();
         assert!(!source.redeem(code)?);
         Ok(())
     }

@@ -238,6 +238,16 @@ pub enum AccountTokenScope {
     Control,
 }
 
+impl AccountTokenScope {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Control => "control",
+        }
+    }
+}
+
 /// Request to issue a token for the signed-in account.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

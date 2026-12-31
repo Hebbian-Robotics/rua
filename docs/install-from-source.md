@@ -152,14 +152,8 @@ in your service's secret configuration. If you enable shared camera viewer
 revocation, use a direct PostgreSQL connection or session pooling. Recovery
 holds a session lock to ensure only one server revokes pending grants.
 
-When upgrading a file-based deployment, back up your controller records,
-configuration revisions and workspace database. If you set `RUA_WORKSPACE_DATABASE`,
-replace it with `RUA_DATABASE_URL=sqlite:///absolute/path` pointing at the same
-file. The server restricts the SQLite file to its owner. It no longer loads
-controller records from a directory. Provision each controller through
-the management API with its `provisioning` object, then review bindings
-and camera registrations before starting the controller. Keep `server.json`,
-profiles, models and calibration files available to the server.
+The server restricts its SQLite file to the owner. Keep `server.json`,
+profiles, models and calibration files available alongside the database.
 [Run history and recordings](recording.md#postgres-run-history) have their
 own storage settings.
 
@@ -215,8 +209,15 @@ a JSON configuration file:
 
 Set `RUA_WORKSPACE_INTROSPECTION_SECRET` to the confidential introspection
 client's secret. Configure the provider to return the token issuer, audience,
-subject, expiry, OAuth client ID, and bearer token type in its introspection response. Register
-a public native client with callback `http://127.0.0.1:8764/oauth/callback`,
+subject, expiry, OAuth client ID and bearer token type in its introspection response.
+
+For JWT access tokens you can omit the secret and replace both introspection
+settings with `"verifier": "jwt_userinfo"` and `userinfo_url`. Use this only
+if the issuer's endpoint verifies the entire JWT signature, rejects ID tokens
+and returns the access token's `sub`. RUA checks `iss`, `aud`, `sub`, `exp` and
+the CLI `client_id` in that token.
+
+Register a public native client with callback `http://127.0.0.1:8764/oauth/callback`,
 S256 PKCE, token endpoint authentication method `none`, and authorization
 response issuer identification. Match the provider issuer exactly and request
 scopes for an expiring API access token and a refresh token.
@@ -262,8 +263,7 @@ its arms.
 
 ### Integrate a workspace identity provider
 
-RUA's built-in provider uses OAuth token introspection. Server integrators
-can supply a verifier through `ServerExtensions::workspace_identity`.
+Server integrators can supply a verifier through `ServerExtensions::workspace_identity`.
 Return `SignInClient::ConnectedApp` for a token issued to an app the account
 holder connected. The app can use their robots, but has no operator access and
 cannot manage API tokens, workspaces, members or recordings.

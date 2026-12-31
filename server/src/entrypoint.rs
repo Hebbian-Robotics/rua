@@ -10,13 +10,13 @@ use crate::{commands, companion, media, run, serve, status, telemetry, tools};
 pub type RecordingArchiveFactory =
     Arc<dyn Fn(&str) -> anyhow::Result<recordings::RecordingArchive> + Send + Sync>;
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct ServerExtensions {
     pub backends: &'static [crate::Backend],
     pub policies: &'static [&'static dyn crate::policy::PolicyDefinition],
     pub workspace_catalog: Option<WorkspaceCatalogFactory>,
     pub workspace_identity: Option<WorkspaceIdentityFactory>,
-    pub recording_archive: Option<RecordingArchiveFactory>,
+    pub recording_archive: Option<fn() -> anyhow::Result<Option<RecordingArchiveFactory>>>,
 }
 
 pub fn run_controller_cli() -> anyhow::Result<()> {

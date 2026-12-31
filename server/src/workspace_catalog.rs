@@ -1,4 +1,6 @@
-use std::collections::BTreeSet;
+pub mod userinfo;
+
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -9,7 +11,6 @@ use hebbian_contracts::{
     AccountTokenMetadata, AccountTokenScope, AssignWorkspaceControlGroupRequest,
     ControllerDescriptor, UpdateWorkspaceMemberRequest, WorkspaceMembership,
 };
-use tokio::runtime::Handle;
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -47,6 +48,22 @@ pub struct ConnectedApp {
 
 impl Actor {
     #[must_use]
+    pub fn principal(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Account {
+                issuer, subject, ..
+            }
+            | Self::ApiToken {
+                issuer, subject, ..
+            }
+            | Self::ConnectedApp {
+                issuer, subject, ..
+            } => Some((issuer, subject)),
+            Self::Local => None,
+        }
+    }
+
+    #[must_use]
     pub fn is_operator(&self) -> bool {
         matches!(self, Self::Local | Self::Account { operator: true, .. })
     }
@@ -61,9 +78,9 @@ impl Actor {
 // INVARIANT: `robots` covers every visible workspace.
 #[derive(Default)]
 pub struct CatalogView {
-    pub workspaces: Vec<WorkspaceMembership>,
-    pub control_groups: Vec<CatalogControlGroup>,
-    pub robots: Vec<RobotIdentity>,
+    pub(crate) workspaces: Vec<WorkspaceMembership>,
+    pub(crate) control_groups: Vec<CatalogControlGroup>,
+    pub(crate) robots: Vec<RobotIdentity>,
 }
 
 // WHY: Spread the first periodic recheck across a burst without delaying revocation.
@@ -86,6 +103,26 @@ pub enum RobotLookup {
 }
 
 impl CatalogView {
+    // INVARIANT: An assignment or identity alone never grants workspace membership.
+    #[must_use]
+    pub fn new(
+        workspaces: Vec<WorkspaceMembership>,
+        mut control_groups: Vec<CatalogControlGroup>,
+        mut robots: Vec<RobotIdentity>,
+    ) -> Self {
+        let visible: HashSet<_> = workspaces
+            .iter()
+            .map(|membership| membership.workspace.id.as_str())
+            .collect();
+        control_groups.retain(|group| visible.contains(group.workspace_id.as_str()));
+        robots.retain(|robot| visible.contains(robot.workspace_id.as_str()));
+        Self {
+            workspaces,
+            control_groups,
+            robots,
+        }
+    }
+
     pub(crate) fn into_robot_route(mut self, robot: Uuid) -> RobotLookup {
         let id = robot.to_string();
         let Some(index) = self.robots.iter().position(|entry| entry.id == id) else {
@@ -170,13 +207,37 @@ pub type WorkspaceIdentityFactory =
     fn(&IdentityVerifierConfiguration<'_>) -> anyhow::Result<Arc<dyn WorkspaceIdentityVerifier>>;
 
 pub type WorkspaceCatalogFactory =
-    fn(&Handle, Option<WorkspaceIdentityKind>) -> anyhow::Result<Arc<dyn WorkspaceCatalog>>;
+    fn(Option<WorkspaceIdentityKind>) -> anyhow::Result<Arc<dyn WorkspaceCatalog>>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RobotAccess {
     Allowed,
     // INVARIANT: Clients show this message unchanged.
     Refused(String),
+}
+
+pub type CatalogWrite<T = ()> = Result<T, CatalogWriteError>;
+
+// INVARIANT: Clients see the refusal message. Never include database errors or secrets.
+#[derive(Debug)]
+pub enum CatalogWriteError {
+    Invalid(&'static str),
+    Forbidden(&'static str),
+    NotFound(&'static str),
+    Conflict(&'static str),
+    Unavailable,
+}
+
+impl IntoResponse for CatalogWriteError {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Invalid(message) => participant_error(StatusCode::BAD_REQUEST, message),
+            Self::Forbidden(message) => participant_error(StatusCode::FORBIDDEN, message),
+            Self::NotFound(message) => participant_error(StatusCode::NOT_FOUND, message),
+            Self::Conflict(message) => participant_error(StatusCode::CONFLICT, message),
+            Self::Unavailable => workspace_unavailable(),
+        }
+    }
 }
 
 #[async_trait]
@@ -204,24 +265,26 @@ pub trait WorkspaceCatalog: Send + Sync {
         actor: &Actor,
         workspace: Uuid,
         robot: Uuid,
-        alias: String,
-    ) -> Response;
+        alias: &str,
+        controllers: &[ControllerDescriptor],
+    ) -> CatalogWrite;
 
     async fn change_member_as(
         &self,
         actor: &Actor,
         workspace: Uuid,
         input: UpdateWorkspaceMemberRequest,
-    ) -> Response;
+    ) -> CatalogWrite;
 
-    async fn create_workspace_as(&self, actor: &Actor, name: &str) -> Response;
+    async fn create_workspace_as(&self, actor: &Actor, name: &str) -> CatalogWrite<Uuid>;
 
     async fn assign_control_group_as(
         &self,
         actor: &Actor,
         workspace: Uuid,
         input: AssignWorkspaceControlGroupRequest,
-    ) -> Response;
+        controllers: &[ControllerDescriptor],
+    ) -> CatalogWrite;
 
     // WHY: A deployment can limit when a workspace uses its robots. The server asks
     // before starting a session and every minute while one is open.
@@ -233,10 +296,12 @@ pub trait WorkspaceCatalog: Send + Sync {
     // viewer grants beside it, so a replaced server keeps both.
     fn account_tokens(&self) -> Arc<dyn AccountTokenStore>;
 
-    fn viewer_grants(&self) -> Arc<dyn ViewerGrantJournal>;
+    // WHY: Opening a journal can require an exclusive lock. Only open it when
+    // shared cameras support viewer revocation.
+    fn viewer_grants(&self) -> anyhow::Result<Arc<dyn ViewerGrantJournal>>;
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 pub struct TokenOwner {
     pub issuer: String,
     pub subject: String,
