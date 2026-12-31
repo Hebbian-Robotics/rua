@@ -7769,6 +7769,53 @@
         ],
         "type": "object"
       },
+      "RobotEnrollment": {
+        "description": "A single-use code for the robot computer. Never display or log this response.",
+        "properties": {
+          "endpoint": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pairing_code": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "endpoint",
+          "pairing_code"
+        ],
+        "type": "object"
+      },
+      "RobotEnrollmentRequest": {
+        "additionalProperties": false,
+        "description": "Ask the server to allocate a controller in an administered workspace.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "request_id": {
+            "description": "Private random ID for retrying this request from the same account.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "request_id"
+        ],
+        "type": "object"
+      },
       "RobotReadiness": {
         "description": "Availability of the whole coordinated robot, independent of the caller's permissions.\nOnly commandable groups need enabling. A robot can be ready for observation alone.",
         "enum": [
@@ -11081,6 +11128,54 @@
         "summary": "Append a statement that two robots are, or are not, the same setup.",
         "x-rua-scope": "operator",
         "x-sdk": true
+      }
+    },
+    "/v1/robot-enrollments": {
+      "post": {
+        "operationId": "enroll_robot",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RobotEnrollmentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RobotEnrollment"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Allocate a controller in an administered workspace and return a single-use pairing code. Requires server opt-in.",
+        "x-rua-scope": "account",
+        "x-sdk": false
       }
     },
     "/v1/robot-records/{robot_id}/related": {

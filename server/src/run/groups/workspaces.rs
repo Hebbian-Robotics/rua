@@ -2,6 +2,7 @@ use hebbian_contracts::RobotId;
 use hebbian_rua_server::workspace_catalog::{AccountTokenStore, ViewerGrantJournal};
 mod access;
 mod catalog;
+mod enrollment;
 mod identity;
 mod live;
 mod mcp;
@@ -21,11 +22,10 @@ use identity::Provider as WorkspaceIdentityProvider;
 
 use std::collections::{BTreeMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
-use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
-use anyhow::{Context, Result};
+use crate::database::{Connection, Database as WorkspaceDatabase, params};
+use anyhow::Result;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
 use axum::http::{StatusCode, header, uri::Authority};
 use axum::middleware::{self, Next};
@@ -38,8 +38,6 @@ use hebbian_contracts::{
     WorkspaceControlGroups, WorkspaceMembership, WorkspaceMemberships, WorkspaceRole,
     WorkspaceSummary,
 };
-use rusqlite::{Connection, params};
-use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use super::{Directory, participant_error};
@@ -79,6 +77,7 @@ pub(super) fn configured_catalog(
     runtime: &tokio::runtime::Handle,
     access: &Access,
     factory: Option<WorkspaceCatalogFactory>,
+    database: Option<WorkspaceDatabase>,
 ) -> Result<WorkspaceStores> {
     let identity = access.identity();
     let Some(factory) = factory else {
@@ -87,11 +86,17 @@ pub(super) fn configured_catalog(
             Ok("built-in") | Err(std::env::VarError::NotPresent) => {}
             _ => anyhow::bail!("This server launcher only supports the built-in workspace catalog"),
         }
-        return Ok(WorkspaceStores::built_in());
+        return Ok(WorkspaceStores::built_in(match database {
+            Some(database) => database,
+            None => WorkspaceDatabase::configured()?,
+        }));
     };
     let external = factory(runtime, identity.map(WorkspaceIdentityProvider::kind))?;
     let tokens = external.account_tokens();
-    runtime.block_on(tokens::move_local_tokens(database(), tokens.as_ref()))?;
+    if let Some(path) = crate::database::sqlite_path().filter(|path| path.exists()) {
+        let source = WorkspaceDatabase::sqlite(&path)?;
+        runtime.block_on(tokens::move_local_tokens(source, tokens.as_ref()))?;
+    }
     Ok(WorkspaceStores {
         tokens,
         viewer_grants: Some(external.viewer_grants()),
@@ -104,11 +109,15 @@ const DEFAULT_WORKSPACE: Uuid = Uuid::from_u128(0xfaef_996c_61c5_41f2_a47c_a075_
 pub(super) struct WorkspaceStores {
     catalog: Catalog,
     tokens: Arc<dyn AccountTokenStore>,
-    // INVARIANT: None keeps viewer grants in a file beside the local database.
+    // INVARIANT: None keeps viewer grants in the built-in database.
     viewer_grants: Option<Arc<dyn ViewerGrantJournal>>,
 }
 
 impl WorkspaceStores {
+    pub(super) fn database(&self) -> Option<WorkspaceDatabase> {
+        self.catalog.builtin_database()
+    }
+
     pub(super) fn viewer_grants(&self) -> Option<Arc<dyn ViewerGrantJournal>> {
         self.viewer_grants.clone()
     }
@@ -117,8 +126,7 @@ impl WorkspaceStores {
         Adoption(self.catalog.clone())
     }
 
-    fn built_in() -> Self {
-        let database = database();
+    fn built_in(database: WorkspaceDatabase) -> Self {
         Self {
             catalog: Catalog::built_in(database.clone()),
             tokens: Arc::new(tokens::BuiltInAccountTokens(database)),
@@ -190,16 +198,20 @@ impl Workspaces {
     }
 }
 
-#[derive(Clone)]
-struct WorkspaceDatabase {
-    path: Option<PathBuf>,
-    initialized: Arc<OnceCell<()>>,
-}
-
 // INVARIANT: Shared identity requires a signed-in account session for account and
 // workspace administration; API tokens cannot use these routes.
-fn account_routes(token_issuer: tokens::TokenIssuer) -> Router<Workspaces> {
-    Router::new()
+fn account_routes(
+    token_issuer: tokens::TokenIssuer,
+    enrollment: Option<Arc<dyn crate::run::Management>>,
+) -> Router<Workspaces> {
+    let mut routes = Router::new();
+    if let Some(store) = enrollment {
+        routes = routes.route(
+            "/v1/robot-enrollments",
+            post(enrollment::enroll).layer(Extension(store)),
+        );
+    }
+    routes
         .merge(tokens::api_routes(token_issuer))
         .route("/v1/workspaces", post(create))
         .route("/v1/workspaces/{workspace_id}/members", post(update_member))
@@ -231,13 +243,6 @@ fn robot_routes(
         ))
 }
 
-fn database() -> WorkspaceDatabase {
-    WorkspaceDatabase {
-        path: database_path(),
-        initialized: Arc::default(),
-    }
-}
-
 fn state(
     directory: Directory,
     stores: WorkspaceStores,
@@ -266,6 +271,7 @@ pub(super) fn routes(
     stores: WorkspaceStores,
     camera_journal: Option<Arc<hebbian_rua_server::web::SharedCameraJournal>>,
     minimum: Option<semver::Version>,
+    enrollment: Option<Arc<dyn crate::run::Management>>,
 ) -> Router {
     let limits = access.identity().map_or_else(
         Default::default,
@@ -273,30 +279,17 @@ pub(super) fn routes(
     );
     let state = state(directory, stores, camera_journal, limits);
     match access {
-        Access::LocalOperator { address } => account_routes(tokens::TokenIssuer::Instance)
-            .merge(robot_routes(None, minimum))
-            .merge(mcp::routes(&state, None))
-            .merge(recordings::download_routes())
-            .with_state(state)
-            .layer(Extension(Actor::Local))
-            .route_layer(middleware::from_fn_with_state(address, local_operator)),
-        Access::SharedIdentity(provider) => routes::routes(*provider, state, minimum),
+        Access::LocalOperator { address } => {
+            account_routes(tokens::TokenIssuer::Instance, enrollment)
+                .merge(robot_routes(None, minimum))
+                .merge(mcp::routes(&state, None))
+                .merge(recordings::download_routes())
+                .with_state(state)
+                .layer(Extension(Actor::Local))
+                .route_layer(middleware::from_fn_with_state(address, local_operator))
+        }
+        Access::SharedIdentity(provider) => routes::routes(*provider, state, minimum, enrollment),
     }
-}
-
-pub(super) fn database_path() -> Option<PathBuf> {
-    std::env::var_os("RUA_WORKSPACE_DATABASE")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("XDG_DATA_HOME")
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .or_else(|| {
-                    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
-                })
-                .map(|data| data.join("rua/workspaces.sqlite3"))
-        })
 }
 
 async fn local_operator(
@@ -345,78 +338,19 @@ async fn local_operator(
     response
 }
 
-fn initialize_database(path: &FilePath) -> Result<()> {
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut database = open_database(path)?;
-    // CONSTRAINT: Local servers on one machine share this database. A deferred
-    // transaction that reads the schema and then writes fails at once when
-    // another server is migrating; an immediate one waits on the busy timeout.
-    let transaction =
-        database.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    transaction.execute_batch(
-        "CREATE TABLE IF NOT EXISTS workspaces (
-            id TEXT PRIMARY KEY NOT NULL,
-            name TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS arm_assignments (
-            arm_id TEXT PRIMARY KEY NOT NULL,
-            workspace_id TEXT NOT NULL REFERENCES workspaces(id)
-        );
-        CREATE TABLE IF NOT EXISTS workspace_memberships (
-            workspace_id TEXT NOT NULL REFERENCES workspaces(id),
-            issuer TEXT NOT NULL,
-            subject TEXT NOT NULL,
-            role TEXT NOT NULL CHECK (role IN ('admin', 'member')),
-            PRIMARY KEY (workspace_id, issuer, subject)
-        );
-        CREATE TABLE IF NOT EXISTS workspace_robots (
-            id TEXT PRIMARY KEY NOT NULL,
-            controller_id TEXT NOT NULL UNIQUE
-        );
-        CREATE TABLE IF NOT EXISTS retired_robots (
-            id TEXT PRIMARY KEY NOT NULL,
-            controller_id TEXT NOT NULL,
-            retired_unix_millis INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS robot_aliases (
-            workspace_id TEXT NOT NULL REFERENCES workspaces(id),
-            robot_id TEXT NOT NULL REFERENCES workspace_robots(id),
-            issuer TEXT NOT NULL,
-            subject TEXT NOT NULL,
-            alias TEXT NOT NULL,
-            PRIMARY KEY (workspace_id, robot_id, issuer, subject),
-            UNIQUE (workspace_id, issuer, subject, alias)
-        );
-        CREATE TABLE IF NOT EXISTS account_api_tokens (
-            id TEXT PRIMARY KEY NOT NULL,
-            issuer TEXT NOT NULL,
-            subject TEXT NOT NULL,
-            label TEXT NOT NULL,
-            digest BLOB NOT NULL UNIQUE,
-            scope TEXT NOT NULL DEFAULT 'read' CHECK (scope IN ('read', 'control')),
-            expires_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS account_api_tokens_owner
-        ON account_api_tokens (issuer, subject, expires_at);",
-    )?;
-    transaction.execute(
-        "INSERT OR IGNORE INTO workspaces (id, name) VALUES (?1, 'Default')",
-        [DEFAULT_WORKSPACE.to_string()],
-    )?;
-    transaction.commit()?;
-    Ok(())
+fn unix_seconds() -> Result<i64> {
+    Ok(i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs(),
+    )?)
 }
 
-fn open_database(path: &FilePath) -> Result<Connection> {
-    let database = Connection::open(path)?;
-    database.busy_timeout(Duration::from_secs(5))?;
-    database.pragma_update(None, "foreign_keys", true)?;
-    Ok(database)
+async fn read_database<T: Send + 'static>(
+    database: WorkspaceDatabase,
+    operation: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tokio::task::spawn_blocking(move || database.read(operation)).await?
 }
 
 async fn use_database(
@@ -436,30 +370,20 @@ async fn run_database_operation<T: Send + 'static>(
     database: WorkspaceDatabase,
     operation: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    let path = database
-        .path
-        .context("Set RUA_WORKSPACE_DATABASE to a local database path")?;
-    database
-        .initialized
-        .get_or_try_init(|| async {
-            let path = path.clone();
-            tokio::task::spawn_blocking(move || initialize_database(&path)).await?
-        })
-        .await?;
-    tokio::task::spawn_blocking(move || operation(&open_database(&path)?)).await?
+    tokio::task::spawn_blocking(move || database.write(operation)).await?
 }
 
 fn read_workspaces(database: &Connection) -> Result<Vec<WorkspaceSummary>> {
-    let mut statement = database.prepare("SELECT id, name FROM workspaces ORDER BY name, id")?;
-    let workspaces = statement
-        .query_map([], |row| {
+    database.query_all(
+        "SELECT id, name FROM workspaces ORDER BY name, id",
+        params![],
+        |row| {
             Ok(WorkspaceSummary {
                 id: row.get(0)?,
                 name: row.get(1)?,
             })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(workspaces)
+        },
+    )
 }
 
 fn account_memberships(
@@ -481,19 +405,19 @@ fn account_memberships(
         } => (issuer, subject),
         Actor::Local | Actor::Account { operator: true, .. } => return Ok(BTreeMap::new()),
     };
-    let mut query = database.prepare(
-        "SELECT workspace_id, role FROM workspace_memberships WHERE issuer = ?1 AND subject = ?2",
-    )?;
-    Ok(query
-        .query_map(params![issuer, subject], |row| {
-            let role = if row.get::<_, String>(1)? == "admin" {
+    let memberships = database.query_all(
+        "SELECT workspace_id, role FROM workspace_memberships WHERE issuer = $1 AND subject = $2",
+        params![issuer.as_str(), subject.as_str()],
+        |row| {
+            let role = if row.get::<String>(1)? == "admin" {
                 WorkspaceRole::Admin
             } else {
                 WorkspaceRole::Member
             };
             Ok((row.get(0)?, role))
-        })?
-        .collect::<rusqlite::Result<_>>()?)
+        },
+    )?;
+    Ok(memberships.into_iter().collect())
 }
 
 async fn update_member(
@@ -615,12 +539,14 @@ fn read_assignments(
     database: &Connection,
     controllers: &[ControllerDescriptor],
 ) -> Result<Vec<CatalogControlGroup>> {
-    let mut statement = database.prepare("SELECT arm_id, workspace_id FROM arm_assignments")?;
-    let assignments = statement
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?
-        .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+    let assignments: BTreeMap<String, String> = database
+        .query_all(
+            "SELECT arm_id, workspace_id FROM arm_assignments",
+            params![],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?
+        .into_iter()
+        .collect();
     let default = DEFAULT_WORKSPACE.to_string();
     Ok(controllers
         .iter()

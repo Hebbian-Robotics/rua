@@ -2111,6 +2111,31 @@ class RobotDescription(BaseModel):
     control_groups: dict[str, RobotControlGroupCapabilities]
 
 
+class RobotEnrollment(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    endpoint: str
+    name: str
+    pairing_code: UUID
+
+
+class RobotEnrollmentRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    name: str
+    request_id: Annotated[
+        UUID,
+        Field(
+            description="Private random ID for retrying this request from the same account."
+        ),
+    ]
+    workspace_id: UUID | None = None
+
+
 class RobotReadiness(StrEnum):
     offline = "offline"
     maintenance = "maintenance"

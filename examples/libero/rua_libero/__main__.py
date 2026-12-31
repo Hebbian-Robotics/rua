@@ -20,6 +20,9 @@ from .protocol import JointSample, Mode, Sample, ToolSample
 
 async def exercise(origin: str, mode: Mode) -> Motion | list[ControlGroupState]:
     async with asyncio.timeout(90), RuaClient(origin) as client:
+        # WHY: After provisioning the listener starts before the robot joins the catalog.
+        while not await client.list_robots():
+            await asyncio.sleep(0.05)
         await client.connect()
         # WHY: The server can accept connections before the controller publishes its first sample.
         initial = await client.wait_for_state(

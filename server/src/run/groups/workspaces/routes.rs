@@ -32,6 +32,7 @@ pub(super) fn routes(
     provider: Provider,
     state: Workspaces,
     minimum: Option<semver::Version>,
+    enrollment: Option<Arc<dyn crate::run::Management>>,
 ) -> Router {
     let robots = super::robot_routes(Some(provider.clone()), minimum).route_layer(
         middleware::from_fn_with_state(
@@ -43,7 +44,7 @@ pub(super) fn routes(
         ),
     );
     let api =
-        super::account_routes(provider.token_issuer())
+        super::account_routes(provider.token_issuer(), enrollment)
             .route_layer(middleware::from_fn_with_state(
                 (provider.clone(), Arc::new(ApiCredentials::SignIn)),
                 authenticate,

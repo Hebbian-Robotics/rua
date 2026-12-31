@@ -73,14 +73,7 @@ pub(super) async fn run_control_groups_matches(parsed: &clap::ArgMatches) -> Exi
         };
         let target = Target::resolve(api_url, None).await?;
         crate::target::with_api(&target.api_url, async |api| match arguments.command {
-            ControlGroupsCommand::Robots { workspace, .. } => {
-                let mut robots = api.list_robots().await?;
-                if let Some(workspace) = workspace {
-                    let workspace = resolve_workspace(api, &workspace).await?.to_string();
-                    robots.retain(|robot| robot.workspace_id == workspace);
-                }
-                json_value(&robots)
-            }
+            ControlGroupsCommand::Robots { workspace, .. } => list_robots(api, workspace).await,
             ControlGroupsCommand::Alias { robot, alias, .. } => {
                 let robot = crate::target::find_robot(api, Some(&robot)).await?;
                 json_value(
@@ -105,6 +98,53 @@ pub(super) async fn run_control_groups_matches(parsed: &clap::ArgMatches) -> Exi
     }
     .await;
     print_result(result)
+}
+
+#[derive(Parser)]
+#[command(name = "robot", about = "Manage robots in your workspaces")]
+struct Robots {
+    #[command(subcommand)]
+    command: RobotCommand,
+}
+
+#[derive(Subcommand)]
+enum RobotCommand {
+    /// List the robots you can use, with your aliases.
+    List {
+        /// Only robots in this workspace, by name or ID.
+        #[arg(long)]
+        workspace: Option<String>,
+    },
+    /// Register a robot and save its controller connection on this computer.
+    #[cfg(unix)]
+    Add(crate::enrollment::AddRobot),
+}
+
+pub(super) fn robot_command() -> clap::Command {
+    Robots::command()
+}
+
+pub(super) async fn run_robot(matches: &clap::ArgMatches, target: &Target) -> ExitCode {
+    let arguments = Robots::from_arg_matches(matches).unwrap_or_else(|error| error.exit());
+    print_result(match arguments.command {
+        RobotCommand::List { workspace } => {
+            crate::target::with_api(&target.api_url, async |api| {
+                list_robots(api, workspace).await
+            })
+            .await
+        }
+        #[cfg(unix)]
+        RobotCommand::Add(arguments) => arguments.enroll(&target.api_url).await,
+    })
+}
+
+async fn list_robots(api: &RuaApi, workspace: Option<String>) -> Result<Value, Failure> {
+    let mut robots = api.list_robots().await?;
+    if let Some(workspace) = workspace {
+        let workspace = resolve_workspace(api, &workspace).await?.to_string();
+        robots.retain(|robot| robot.workspace_id == workspace);
+    }
+    json_value(&robots)
 }
 
 /// Choose the robot later commands use, or show the current choice.
@@ -476,7 +516,10 @@ async fn resolve_workspace(client: &RuaApi, selection: &str) -> Result<Uuid, Fai
     Ok(select_workspace(&workspaces, selection)?)
 }
 
-fn select_workspace(workspaces: &WorkspaceMemberships, selection: &str) -> Result<Uuid, Error> {
+pub(super) fn select_workspace(
+    workspaces: &WorkspaceMemberships,
+    selection: &str,
+) -> Result<Uuid, Error> {
     let mut matches = workspaces
         .workspaces
         .iter()

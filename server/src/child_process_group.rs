@@ -126,6 +126,8 @@ pub(crate) fn remove_operator_credentials(command: &mut std::process::Command) {
         .env_remove("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE")
         .env_remove("RUA_MANAGEMENT_TOKEN")
         .env_remove("RUA_CONFIGURATION_OPERATOR_PROOF")
+        .env_remove("RUA_DATABASE_URL")
+        .env_remove("PGPASSWORD")
         .env_remove("RUA_CONFIGURATION_DATABASE_URL")
         .env_remove("RUA_WORKSPACE_POSTGRES_URL")
         .env_remove("RUA_WORKSPACE_BROWSER_SECRET")

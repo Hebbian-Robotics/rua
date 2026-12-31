@@ -19,20 +19,115 @@ use super::server_command;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[tokio::test]
+async fn pair_only_preserves_the_code_until_it_can_save_a_new_connection() -> anyhow::Result<()> {
+    use std::io::Seek as _;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let fixtures = root.join("server/tests/fixtures");
+    let temporary = tempfile::tempdir()?;
+    let directory = temporary.path();
+    let database_path = directory.join("rua.sqlite3");
+    let address = TcpListener::bind(("127.0.0.1", 0)).await?.local_addr()?;
+    let settings = write_remote_record(directory, &fixtures, &database_path, address)?;
+    let mut server = server_command(&root, directory, &database_path)
+        .arg("--config")
+        .arg(settings)
+        .env(
+            "RUA_CONTROLLER_ROOT_KEY",
+            hex::encode((0u8..32).collect::<Vec<_>>()),
+        )
+        .spawn()?;
+    let mut server_output = BufReader::new(server.stderr.take().unwrap()).lines();
+    wait_for_http_address(&mut server_output).await?;
+    let code = hebbian_rua_server::controller_pairing::issue_code(&directory.join("pairing-code"))?;
+    let mut input = tempfile::tempfile()?;
+    writeln!(input, "{code}")?;
+    input.rewind()?;
+    let endpoint = format!("https://localhost:{}", address.port());
+    let pair = |path: Option<&Path>| -> anyhow::Result<_> {
+        let mut command =
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-controller"));
+        command
+            .args(["controller", "--pair-only", "--server-endpoint", &endpoint])
+            .current_dir(directory)
+            .env("HOME", directory)
+            .env("XDG_CONFIG_HOME", "relative")
+            .env(
+                "SSL_CERT_FILE",
+                fixtures.join("controller-loopback-test-cert.pem"),
+            )
+            .env_remove("SSL_CERT_DIR")
+            .stdin(input.try_clone()?)
+            .kill_on_drop(true);
+        if let Some(path) = path {
+            command.arg("--connection-file").arg(path);
+        }
+        Ok(command)
+    };
+    // INVARIANT: With a relative XDG_CONFIG_HOME the CLI saves under HOME.
+    let connection = directory.join(".config/rua/controller.json");
+    std::fs::create_dir_all(directory.join(".config/rua"))?;
+    let lock = std::fs::File::create(connection.with_added_extension("lock"))?;
+    lock.try_lock()?;
+    let busy = pair(None)?.output().await?;
+    assert!(!busy.status.success());
+    assert_eq!(
+        serde_json::from_slice::<String>(&busy.stdout)?,
+        "connection_in_use"
+    );
+    drop(lock);
+    let existing = directory.join("existing.json");
+    std::fs::write(&existing, b"keep")?;
+    let occupied = pair(Some(&existing))?.output().await?;
+    assert!(!occupied.status.success());
+    assert_eq!(
+        serde_json::from_slice::<String>(&occupied.stdout)?,
+        "connection_exists"
+    );
+    assert_eq!(std::fs::read(existing)?, b"keep");
+    let dangling = directory.join("dangling.json");
+    std::os::unix::fs::symlink(&connection, &dangling)?;
+    assert!(!pair(Some(&dangling))?.output().await?.status.success());
+    assert_eq!(input.try_clone()?.stream_position()?, 0);
+    let output = tokio::time::timeout(STARTUP_TIMEOUT, pair(None)?.output()).await??;
+    assert!(output.status.success());
+    let metadata = connection.symlink_metadata()?;
+    assert!(metadata.is_file());
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(connection)?)?;
+    assert_eq!(saved["endpoint"], endpoint);
+    let credential = super::remote_credential("main")?;
+    assert_eq!(saved["credential"], credential);
+    for log in [
+        busy.stdout,
+        busy.stderr,
+        occupied.stdout,
+        occupied.stderr,
+        output.stdout,
+        output.stderr,
+    ] {
+        let log = String::from_utf8_lossy(&log);
+        assert!(!log.contains(&code.to_string()) && !log.contains(&credential));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn managed_controller_reconnects_over_tls_without_restarting() -> anyhow::Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let fixtures = root.join("server/tests/fixtures");
     let certificate = fixtures.join("controller-loopback-test-cert.pem");
     let temporary = tempfile::tempdir()?;
     let directory = temporary.path();
-    let configuration = directory.join("configuration");
+    let database_path = directory.join("rua.sqlite3");
     let listening_address = {
         let reservation = TcpListener::bind(("127.0.0.1", 0)).await?;
         reservation.local_addr()?
     };
     let credential = super::remote_credential("main")?;
-    let settings = write_remote_record(directory, &fixtures, &configuration, listening_address)?;
-    let mut server = server_command(&root, directory, &configuration)
+    let settings = write_remote_record(directory, &fixtures, &database_path, listening_address)?;
+    let mut server = server_command(&root, directory, &database_path)
         .arg("--config")
         .arg(&settings)
         .env(
@@ -115,7 +210,7 @@ async fn managed_controller_reconnects_over_tls_without_restarting() -> anyhow::
     Ok(())
 }
 
-pub(super) async fn wait_for_http_address(
+pub(crate) async fn wait_for_http_address(
     server_output: &mut tokio::io::Lines<BufReader<tokio::process::ChildStderr>>,
 ) -> anyhow::Result<String> {
     tokio::time::timeout(STARTUP_TIMEOUT, async {
@@ -331,21 +426,28 @@ fn server_hello_group(hello: &[u8]) -> Option<NamedGroup> {
 fn write_remote_record(
     directory: &Path,
     fixtures: &Path,
-    configuration: &Path,
+    database_path: &Path,
     listening_address: SocketAddr,
 ) -> anyhow::Result<std::path::PathBuf> {
+    for file in [
+        "controller-loopback-test-cert.pem",
+        "controller-loopback-test-key.pem",
+    ] {
+        std::fs::copy(fixtures.join(file), directory.join(file))?;
+    }
     let settings = directory.join("server.json");
     std::fs::write(
         &settings,
-        serde_json::to_vec(&serde_json::json!({"files_directory": fixtures}))?,
+        serde_json::to_vec(&serde_json::json!({"files_directory": directory}))?,
     )?;
     crate::controller_records::write(
-        configuration,
+        database_path,
         &serde_json::json!({"main": {
             "control_groups": {"arm": crate::controller_records::simulated_control_group(None)},
             "deployment": {
                 "mode": "remote",
                 "address": listening_address,
+                "pairing_code_file": "pairing-code",
                 "tls_certificate": "controller-loopback-test-cert.pem",
                 "tls_key": "controller-loopback-test-key.pem"
             }

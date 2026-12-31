@@ -20,6 +20,7 @@ use signal_hook::consts::{SIGINT, SIGTERM};
 use crate::controller_setup::ConfiguredControlGroup;
 
 mod controller;
+pub(crate) mod enrollment;
 mod fleet;
 mod groups;
 mod management;
@@ -223,6 +224,7 @@ pub(crate) struct Admission {
 }
 
 pub(crate) trait Management: Send + Sync {
+    fn enrollment(&self) -> Option<&enrollment::EnrollmentPool>;
     fn list_controllers(&self) -> anyhow::Result<hebbian_contracts::ControllerFleet>;
     fn read_controller(
         &self,
@@ -539,6 +541,7 @@ pub(crate) fn run_supervised(
     http_address: &str,
     capabilities: &web::MediaCapabilities,
     management: Option<Arc<dyn Management>>,
+    database: Option<crate::database::Database>,
     extensions: crate::ServerExtensions,
 ) -> anyhow::Result<()> {
     // WHY: A gateway that states each controller's provisioned control groups can require it
@@ -573,6 +576,7 @@ pub(crate) fn run_supervised(
             capabilities,
             management.as_ref(),
             groups::MountOptions {
+                database,
                 require_controller_membership,
                 workspace_catalog,
                 workspace_identity,

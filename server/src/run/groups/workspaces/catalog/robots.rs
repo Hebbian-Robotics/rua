@@ -1,9 +1,10 @@
+use crate::database::{Connection, params};
 use anyhow::Result;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use hebbian_contracts::{ControllerDescriptor, RobotAlias};
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 use super::super::{Actor, CatalogView, RobotIdentity, participant_error, use_database};
@@ -24,6 +25,36 @@ fn principal(actor: &Actor) -> (&str, &str) {
     }
 }
 
+fn known_robots(database: &Connection) -> Result<BTreeMap<String, String>> {
+    let rows = database.query_all(
+        "SELECT controller_id, id FROM workspace_robots",
+        params![],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    Ok(rows.into_iter().collect())
+}
+
+fn identity_changed(controller: &ControllerDescriptor, known: Option<&str>) -> bool {
+    match (known, controller.robot_id.as_deref()) {
+        (Some(previous), Some(current)) => previous != current,
+        (Some(_), None) => false,
+        (None, _) => true,
+    }
+}
+
+pub(super) fn identities_changed(
+    database: &Connection,
+    controllers: &[ControllerDescriptor],
+) -> Result<bool> {
+    if controllers.is_empty() {
+        return Ok(false);
+    }
+    let known = known_robots(database)?;
+    Ok(controllers.iter().any(|controller| {
+        identity_changed(controller, known.get(&controller.id).map(String::as_str))
+    }))
+}
+
 // INVARIANT: Every controller has one current robot ID. Without recorded robots
 // the ID is minted once and survives workspace moves and alias changes. With
 // recorded robots the controller reports its current robot; a different one
@@ -33,54 +64,43 @@ pub(super) fn ensure_identities(
     database: &Connection,
     controllers: &[ControllerDescriptor],
 ) -> Result<()> {
-    let mut changes = Vec::new();
-    for controller in controllers {
-        let known = database
-            .query_row(
-                "SELECT id FROM workspace_robots WHERE controller_id = ?1",
-                [&controller.id],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?;
-        match (&known, &controller.robot_id) {
-            (Some(known), Some(current)) if known == current => {}
-            (Some(_), None) => {}
-            _ => changes.push((controller, known)),
-        }
-    }
-    if changes.is_empty() {
-        return Ok(());
-    }
-    let transaction = Transaction::new_unchecked(database, TransactionBehavior::Immediate)?;
+    // WHY: Another writer may have minted an ID since the initial read.
+    let known = known_robots(database)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
         .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
         .unwrap_or_default();
-    for (controller, previous) in changes {
+    for controller in controllers {
+        let previous = known.get(&controller.id).map(String::as_str);
+        if !identity_changed(controller, previous) {
+            continue;
+        }
         let current = controller
             .robot_id
             .clone()
             .unwrap_or_else(|| Uuid::new_v4().to_string());
         if let Some(previous) = previous {
-            transaction.execute(
-                "INSERT OR IGNORE INTO retired_robots (id, controller_id, retired_unix_millis)
-                 VALUES (?1, ?2, ?3)",
+            database.execute(
+                "INSERT INTO retired_robots (id, controller_id, retired_unix_millis)
+                 VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING",
                 params![previous, controller.id, now],
             )?;
-            transaction.execute("DELETE FROM robot_aliases WHERE robot_id = ?1", [&previous])?;
-            transaction.execute(
-                "UPDATE workspace_robots SET id = ?1 WHERE controller_id = ?2",
+            database.execute(
+                "DELETE FROM robot_aliases WHERE robot_id = $1",
+                params![previous],
+            )?;
+            database.execute(
+                "UPDATE workspace_robots SET id = $1 WHERE controller_id = $2",
                 params![current, controller.id],
             )?;
         } else {
-            transaction.execute(
-                "INSERT OR IGNORE INTO workspace_robots (id, controller_id) VALUES (?1, ?2)",
+            database.execute(
+                "INSERT INTO workspace_robots (id, controller_id) VALUES ($1, $2)",
                 params![current, controller.id],
             )?;
         }
     }
-    transaction.commit()?;
     Ok(())
 }
 
@@ -96,30 +116,23 @@ pub(super) fn read_identities(
         let Some(workspace) = view.controller_workspace(controller) else {
             continue;
         };
-        let Some(id) = database
-            .query_row(
-                "SELECT id FROM workspace_robots WHERE controller_id = ?1",
-                [&controller.id],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?
-        else {
+        let Some((id, location_name, alias)) = database.query_optional(
+            "SELECT r.id, e.name, a.alias FROM workspace_robots r
+             LEFT JOIN robot_enrollments e ON r.controller_id = e.controller_id AND e.workspace_id = $1
+             LEFT JOIN robot_aliases a ON r.id = a.robot_id AND a.workspace_id = $1
+                AND a.issuer = $2 AND a.subject = $3
+             WHERE r.controller_id = $4",
+            params![workspace, issuer, subject, controller.id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )? else {
             continue;
         };
-        let alias = database
-            .query_row(
-                "SELECT alias FROM robot_aliases
-             WHERE workspace_id = ?1 AND robot_id = ?2 AND issuer = ?3 AND subject = ?4",
-                params![workspace, id, issuer, subject],
-                |row| row.get(0),
-            )
-            .optional()?;
         identities.push(RobotIdentity {
             id,
             controller_id: controller.id.clone(),
             workspace_id: workspace.to_owned(),
             alias,
-            location_name: None,
+            location_name,
         });
     }
     Ok(identities)
@@ -141,10 +154,9 @@ impl Catalog {
             Backend::BuiltIn(database) => database.clone(),
         };
         use_database(database, move |database| {
-            let transaction = Transaction::new_unchecked(database, TransactionBehavior::Immediate)?;
             let workspace = workspace.to_string();
             let robot_id = robot_id.to_string();
-            let view = super::local_view(&transaction, &actor, &controllers)?;
+            let view = super::local_view(database, &actor, &controllers)?;
             if !view
                 .robots
                 .iter()
@@ -153,22 +165,23 @@ impl Catalog {
                 return Ok(participant_error(StatusCode::NOT_FOUND, "Robot unavailable"));
             }
             let (issuer, subject) = principal(&actor);
-            let conflict: bool = transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM robot_aliases WHERE workspace_id = ?1 AND issuer = ?2
-                 AND subject = ?3 AND alias = ?4 AND robot_id <> ?5)",
-                params![workspace, issuer, subject, alias, robot_id], |row| row.get(0),
+            let conflict: bool = database.query_row(
+                "SELECT EXISTS(SELECT 1 FROM robot_aliases WHERE workspace_id = $1 AND issuer = $2
+                 AND subject = $3 AND alias = $4 AND robot_id <> $5)",
+                params![workspace, issuer, subject, alias, robot_id],
+                |row| row.get(0),
             )?;
             if conflict {
                 return Ok(participant_error(StatusCode::CONFLICT, "Choose a different robot alias"));
             }
-            transaction.execute(
+            database.execute(
                 "INSERT INTO robot_aliases (workspace_id, robot_id, issuer, subject, alias)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 VALUES ($1, $2, $3, $4, $5)
                  ON CONFLICT (workspace_id, robot_id, issuer, subject) DO UPDATE SET alias = excluded.alias",
                 params![workspace, robot_id, issuer, subject, alias],
             )?;
-            transaction.commit()?;
             Ok(Json(RobotAlias { robot_id, alias }).into_response())
-        }).await
+        })
+        .await
     }
 }

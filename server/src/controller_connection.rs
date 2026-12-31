@@ -3,6 +3,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
+use hebbian_contracts::ControllerPairingFailure;
 use hebbian_rua_controller::controller_transport::ControllerInstanceId;
 use hebbian_rua_controller_cloud::redeem_controller_pairing_code;
 use serde::{Deserialize, Serialize};
@@ -95,9 +96,32 @@ pub(crate) fn claim_saved_connection(
         pair_controller(
             address.context("Pairing needs a controller endpoint")?,
             path,
+            PairingDestination::Replace,
         )?;
     }
     Ok(connection_lock)
+}
+
+pub(crate) fn pair_new_controller(address: String, path: &Path) -> anyhow::Result<()> {
+    let result = lock_connection(path)
+        .and_then(|_connection_lock| pair_controller(address, path, PairingDestination::CreateNew));
+    result.map_err(|error| {
+        let reason = if let Some(reason) = error.downcast_ref::<ControllerPairingFailure>() {
+            *reason
+        } else if matches!(
+            error.downcast_ref::<std::fs::TryLockError>(),
+            Some(std::fs::TryLockError::WouldBlock)
+        ) {
+            ControllerPairingFailure::ConnectionInUse
+        } else if error.is::<io::Error>() {
+            ControllerPairingFailure::StorageUnavailable
+        } else {
+            ControllerPairingFailure::ServiceUnavailable
+        };
+        // INVARIANT: Only a closed set of diagnostics may cross the companion boundary.
+        let _ = serde_json::to_writer(io::stdout(), &reason);
+        anyhow::anyhow!("{reason}")
+    })
 }
 
 #[derive(Clone)]
@@ -194,8 +218,8 @@ fn https_endpoint(address: &str) -> anyhow::Result<Endpoint> {
 
 pub(crate) fn default_connection_file() -> anyhow::Result<PathBuf> {
     let directory = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|value| !value.is_empty())
         .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .context("Specify a controller connection file with --connection-file")?;
     Ok(directory.join("rua/controller.json"))
@@ -215,9 +239,15 @@ fn lock_connection(path: &Path) -> anyhow::Result<std::fs::File> {
         .write(true)
         .create(true)
         .truncate(false)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
         .mode(0o600)
         .open(&lock_path)
         .with_context(|| format!("Cannot open {}", lock_path.display()))?;
+    let metadata = file.metadata()?;
+    ensure!(
+        metadata.is_file() && metadata.uid() == nix::unistd::geteuid().as_raw(),
+        "Invalid saved controller connection lock"
+    );
     file.try_lock().with_context(|| {
         format!(
             "Cannot claim saved controller connection {}",
@@ -250,20 +280,70 @@ fn read_connection(path: &Path) -> anyhow::Result<(RememberedController, std::fs
     Ok((remembered, file))
 }
 
-fn pair_controller(address: String, path: &Path) -> anyhow::Result<()> {
-    let endpoint = https_endpoint(&address)?;
-    let mut temporary = tempfile::NamedTempFile::new_in(connection_directory(path))?;
-    eprint!("Controller pairing code: ");
-    io::stderr().flush()?;
+#[derive(Clone, Copy)]
+enum PairingDestination {
+    Replace,
+    CreateNew,
+}
+
+fn pair_controller(
+    address: String,
+    path: &Path,
+    destination: PairingDestination,
+) -> anyhow::Result<()> {
+    let endpoint = https_endpoint(&address).context(ControllerPairingFailure::SecureConnection)?;
+    if matches!(destination, PairingDestination::CreateNew) {
+        match path.symlink_metadata() {
+            Ok(_) => {
+                return Err(
+                    anyhow::anyhow!("Connection already exists at {}", path.display())
+                        .context(ControllerPairingFailure::ConnectionExists),
+                );
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let temporary = tempfile::NamedTempFile::new_in(connection_directory(path))?;
+    temporary
+        .as_file()
+        .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    if matches!(destination, PairingDestination::Replace) {
+        eprint!("Controller pairing code: ");
+        io::stderr().flush()?;
+    }
     let mut code = String::new();
     io::stdin().read_line(&mut code)?;
-    let code = Uuid::parse_str(code.trim()).context("Invalid controller pairing code")?;
+    let code = Uuid::parse_str(code.trim()).context(ControllerPairingFailure::CodeRejected)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     let credential = runtime
         .block_on(redeem_controller_pairing_code(endpoint, code))
-        .context("Cannot pair controller")?;
+        .map_err(|error| {
+            let reason = if error.is::<tonic::transport::Error>() {
+                ControllerPairingFailure::SecureConnection
+            } else if error
+                .downcast_ref::<tonic::Status>()
+                .is_some_and(|status| status.code() == tonic::Code::Unauthenticated)
+            {
+                ControllerPairingFailure::CodeRejected
+            } else {
+                ControllerPairingFailure::ServiceUnavailable
+            };
+            error.context(reason)
+        })?;
+    save_connection(temporary, path, destination, address, credential)
+        .context(ControllerPairingFailure::SaveAfterRedemption)
+}
+
+fn save_connection(
+    mut temporary: tempfile::NamedTempFile,
+    path: &Path,
+    destination: PairingDestination,
+    address: String,
+    credential: Uuid,
+) -> anyhow::Result<()> {
     serde_json::to_writer(
         temporary.as_file_mut(),
         &RememberedController {
@@ -273,9 +353,11 @@ fn pair_controller(address: String, path: &Path) -> anyhow::Result<()> {
         },
     )?;
     temporary.as_file().sync_all()?;
-    temporary
-        .persist(path)
-        .with_context(|| format!("Cannot save controller connection {}", path.display()))?;
+    match destination {
+        PairingDestination::Replace => temporary.persist(path),
+        PairingDestination::CreateNew => temporary.persist_noclobber(path),
+    }
+    .with_context(|| format!("Cannot save controller connection {}", path.display()))?;
     eprintln!("Controller connection saved");
     Ok(())
 }

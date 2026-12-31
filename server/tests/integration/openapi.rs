@@ -10,7 +10,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 
 use hebbian_rua_schema::openapi_json;
@@ -82,34 +81,20 @@ async fn only_robot_with_default_capabilities(address: SocketAddr) -> String {
 async fn the_openapi_document_matches_the_routers() {
     let token = uuid::Uuid::new_v4().to_string();
     let scratch = tempfile::tempdir().unwrap();
+    let database = scratch.path().join("rua.sqlite3");
     super::controller_records::write(
-        &scratch.path().join("configurations"),
+        &database,
         &serde_json::json!({"main": {"deployment": {"mode": "stand_in"},
             "control_groups": {"arm": super::controller_records::simulated_control_group(None)}}}),
     )
     .unwrap();
-    let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"))
-        .env("RUA_MANAGEMENT_TOKEN", &token)
-        .arg("serve")
-        .arg("--configuration-directory")
-        .arg(scratch.path().join("configurations"))
-        .arg("--profile-directory")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots"))
-        .arg("--work-directory")
-        .arg(scratch.path().join("work"))
-        .arg("--recordings-directory")
-        .arg(scratch.path().join("recordings"))
-        .args([
-            "--http-address",
-            "127.0.0.1:0",
-            "--media-address",
-            "127.0.0.1:0",
-            "--local-only-no-remote-cameras",
-        ])
-        .kill_on_drop(true)
-        .stderr(Stdio::piped())
-        .spawn()
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut command =
+        super::controller_process::server_command(&checkout, scratch.path(), &database);
+    super::controller_records::configure_enrollment(&mut command, scratch.path(), &checkout)
+        .await
         .unwrap();
+    let mut server = command.env("RUA_MANAGEMENT_TOKEN", &token).spawn().unwrap();
     let mut stderr = tokio::io::BufReader::new(server.stderr.take().unwrap());
     let address = tokio::time::timeout(Duration::from_secs(10), async {
         use tokio::io::AsyncBufReadExt as _;

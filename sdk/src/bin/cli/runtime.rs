@@ -145,6 +145,10 @@ pub(super) fn camera() -> Result<PathBuf, String> {
     resolve(CAMERA)
 }
 
+pub(super) fn controller() -> Result<PathBuf, String> {
+    resolve(CONTROLLER)
+}
+
 // WHY: Forward before parsing global client options. For instance, camera publish
 // accepts multiple --robot values while client operations select one robot.
 pub(super) async fn dispatch(arguments: &[OsString]) -> Option<ExitCode> {
@@ -157,7 +161,7 @@ pub(super) async fn dispatch(arguments: &[OsString]) -> Option<ExitCode> {
         }
         ("camera", "devices") => (camera(), "camera-devices"),
         ("camera", "livekit") => (camera(), "livekit"),
-        ("controller", "start") => (resolve(CONTROLLER), "controller"),
+        ("controller", "start") => (controller(), "controller"),
         ("server", "start") => (
             Ok(std::env::var_os("HEBBIAN_RUA_SERVER")
                 .map_or_else(|| "hebbian-rua-server".into(), PathBuf::from)),

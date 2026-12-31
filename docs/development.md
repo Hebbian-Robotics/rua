@@ -33,6 +33,13 @@ absolute path of a separately built server to also connect the installed
 controller to a simulated robot and check feedback from the installed CLI.
 Use it when validating packaging or launch changes.
 
+Run `cargo test --locked -p hebbian-rua-server --test integration database::`
+to check database persistence across server restarts. SQLite runs by default.
+To exercise PostgreSQL too, set `RUA_TEST_POSTGRES_URL` to a loopback test
+server such as `postgresql://rua_test@127.0.0.1:5432/postgres?sslmode=disable`.
+The test role needs `CREATEDB` to create and drop a temporary database.
+Linux CI runs both backends.
+
 The optional SO-101 policy preview tests exercise the real model through ONNX
 Runtime. Set `ORT_DYLIB_PATH` to a compatible runtime and place the private
 checkpoint at `.cache/so101-policy-assets/policy.onnx`, then run:

@@ -1,29 +1,25 @@
 {
-  "controller": "main",
-  "revision": 1,
-  "provisioning": {
-    "deployment": { "mode": "stand_in" },
-    "control_groups": {
-      "base": {
-        "source": "profile",
-        "profile": "base.toml",
-        "profile_control_group": "base",
-        "base_pose": { "position_meters": [0, 0, 0] }
-      },
-      "left": {
-        "source": "profile",
-        "profile": "so101-sim-only-no-real-arm",
-        "profile_control_group": "arm",
-        "relative_to": "base",
-        "base_pose": { "position_meters": [0, 0.5, 0.14] }
-      },
-      "right": {
-        "source": "profile",
-        "profile": "so101-sim-only-no-real-arm",
-        "profile_control_group": "arm",
-        "relative_to": "base",
-        "base_pose": { "position_meters": [0, -0.5, 0.14] }
-      }
+  "deployment": { "mode": "stand_in" },
+  "control_groups": {
+    "base": {
+      "source": "profile",
+      "profile": "base.toml",
+      "profile_control_group": "base",
+      "base_pose": { "position_meters": [0, 0, 0] }
+    },
+    "left": {
+      "source": "profile",
+      "profile": "so101-sim-only-no-real-arm",
+      "profile_control_group": "arm",
+      "relative_to": "base",
+      "base_pose": { "position_meters": [0, 0.5, 0.14] }
+    },
+    "right": {
+      "source": "profile",
+      "profile": "so101-sim-only-no-real-arm",
+      "profile_control_group": "arm",
+      "relative_to": "base",
+      "base_pose": { "position_meters": [0, -0.5, 0.14] }
     }
   }
 }

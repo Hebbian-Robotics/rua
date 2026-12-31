@@ -20,6 +20,36 @@ fn seed_previous_camera_grant(path: &std::path::Path) -> rusqlite::Result<()> {
     )
 }
 
+#[tokio::test]
+async fn viewer_grants_survive_migration_and_have_one_recovery_owner() -> anyhow::Result<()> {
+    use crate::workspace_catalog::ViewerGrantJournal;
+
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("workspaces.sqlite3");
+    let identity = "previous-session";
+    let grants = LocalViewerGrants::open(&path)?;
+    assert!(LocalViewerGrants::open(&path).is_err());
+    grants
+        .record(identity.into(), BTreeSet::from(["primary-room".into()]))
+        .await?;
+    drop(grants);
+    seed_previous_camera_grant(&path)?;
+    let grants = LocalViewerGrants::open(&path)?;
+    let rooms = BTreeSet::from(["primary-room".into(), "previous-room".into()]);
+    assert_eq!(
+        grants.pending().await?,
+        [(identity.to_owned(), rooms.clone())]
+    );
+    grants.record(identity.into(), rooms.clone()).await?;
+    drop(grants);
+    let grants = LocalViewerGrants::open(&path)?;
+    assert_eq!(grants.pending().await?, [(identity.to_owned(), rooms)]);
+    grants.finish(identity.into()).await?;
+    drop(grants);
+    assert_eq!(LocalViewerGrants::open(&path)?.pending().await?, []);
+    Ok(())
+}
+
 fn removal_service(
     sender: tokio::sync::mpsc::UnboundedSender<axum::body::Bytes>,
     gate_recovery: Arc<tokio::sync::Notify>,

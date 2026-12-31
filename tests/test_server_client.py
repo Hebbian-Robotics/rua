@@ -33,6 +33,7 @@ from tests.fixture_server import (
     CONTROL_GROUP,
     RunningServer,
     running_server,
+    seed_controller,
     server_process,
     wait_until_server_live,
 )
@@ -227,7 +228,9 @@ def test_preview_preserves_the_python_candidates_id(server: RunningServer) -> No
 
 
 @pytest.mark.server
-def test_mobile_step_turns_then_drives_with_mounted_arms(server_binary: Path) -> None:
+def test_mobile_step_turns_then_drives_with_mounted_arms(
+    server_binary: Path, tmp_path: Path
+) -> None:
     example = Path(__file__).resolve().parents[1] / "examples/mobile_manipulator"
 
     async def exercise(url: str) -> None:
@@ -266,12 +269,16 @@ def test_mobile_step_turns_then_drives_with_mounted_arms(server_binary: Path) ->
             assert pose is not None
             assert pose.position_meters == pytest.approx([0.1, 0.1, 0], abs=0.01)
 
+    database_path = tmp_path / "rua.sqlite3"
+    seed_controller(
+        database_path,
+        json.loads((example / "configuration/controllers/main.json").read_text()),
+    )
     with server_process(
         server_binary,
         "--config",
         str(example / "server.json"),
-        "--configuration-directory",
-        str(example / "configuration"),
+        database_path=database_path,
         profile=None,
     ) as server:
         url = server.http_server()

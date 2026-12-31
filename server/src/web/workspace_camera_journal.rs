@@ -1,15 +1,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
-use rusqlite::{Connection, params};
 use server_access::Credentials;
+use sqlx_core::{connection::Connection as _, query_scalar::query_scalar};
+use sqlx_postgres::PgConnection;
 use tokio::runtime::Handle;
 
 use super::{SHARED_VIEWER_JOIN_WINDOW, revoke_shared_viewer};
+use crate::database::{Connection, Database, params, postgres};
 use crate::workspace_catalog::ViewerGrantJournal;
 
 // WHY: Coalesce recovery reads by room. Keep checking for late joins at the
@@ -148,96 +151,162 @@ impl SharedCameraJournal {
     }
 }
 
-// WHY: A self-hosted server keeps viewer grants in a file beside its workspace
-// database. The lock keeps a second server from revoking this one's viewers.
+// INVARIANT: Only one server may recover and issue viewer grants in a given
+// database. A second server would revoke the first server's active viewers.
+enum JournalLock {
+    Sqlite { _file: File },
+    Postgres(Mutex<PgConnection>),
+}
+
+const ALREADY_RUNNING: &str = "Another RUA process owns the camera session journal";
+
+impl JournalLock {
+    fn acquire(database: &Database) -> Result<Self> {
+        match database {
+            Database::Sqlite(path) => {
+                let file = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .mode(0o600)
+                    .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+                    .open(path.with_extension("camera-viewers.lock"))?;
+                file.try_lock().context(ALREADY_RUNNING)?;
+                Ok(Self::Sqlite { _file: file })
+            }
+            Database::Postgres(pool) => {
+                // WHY: Session locks survive transaction boundaries. Detach
+                // before acquisition so the pool can never lend out this lock.
+                let (session, acquired) = postgres::wait(async {
+                    let mut session = pool.acquire().await?.detach();
+                    let acquired =
+                        query_scalar::<_, bool>("SELECT pg_try_advisory_lock(1953853696, 2)")
+                            .fetch_one(&mut session)
+                            .await?;
+                    Ok((session, acquired))
+                })?;
+                ensure!(acquired, ALREADY_RUNNING);
+                Ok(Self::Postgres(Mutex::new(session)))
+            }
+        }
+    }
+
+    fn check_session(&self) -> Result<()> {
+        if let Self::Postgres(session) = self {
+            // INVARIANT: Fail closed after the session holding the lock ends.
+            let mut session = session.lock().ok().context("Camera journal lock failed")?;
+            postgres::wait(session.ping())?;
+        }
+        Ok(())
+    }
+}
+
 pub struct LocalViewerGrants {
-    database: Arc<Mutex<Connection>>,
-    _lock: File,
+    database: Database,
+    lock: Arc<JournalLock>,
 }
 
 impl LocalViewerGrants {
     pub fn open(workspace_database: &Path) -> Result<Self> {
-        let path = workspace_database.with_extension("camera-viewers.sqlite3");
-        if let Some(parent) = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
-            std::fs::create_dir_all(parent)?;
+        Self::from_database(Database::sqlite(workspace_database)?)
+    }
+
+    pub(crate) fn from_database(database: Database) -> Result<Self> {
+        let lock = Arc::new(JournalLock::acquire(&database)?);
+        if let Database::Sqlite(path) = &database {
+            move_previous_grants(&database, path)?;
         }
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path.with_extension("lock"))?;
-        lock.try_lock()
-            .context("Another Rua process owns the camera session journal")?;
-        let database = Connection::open(path)?;
-        database.execute_batch(
-            "CREATE TABLE IF NOT EXISTS viewer_grants (
-                identity TEXT PRIMARY KEY NOT NULL,
-                rooms TEXT NOT NULL
-            );",
-        )?;
-        Ok(Self {
-            database: Arc::new(Mutex::new(database)),
-            _lock: lock,
-        })
+        Ok(Self { database, lock })
     }
 
     async fn run<T: Send + 'static>(
         &self,
-        operation: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
+        operation: impl FnOnce(&Database) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let database = Arc::clone(&self.database);
+        let database = self.database.clone();
+        let lock = Arc::clone(&self.lock);
         tokio::task::spawn_blocking(move || {
-            let connection = database.lock().ok().context("Camera journal lock failed")?;
-            operation(&connection)
+            lock.check_session()?;
+            operation(&database)
         })
         .await?
     }
+}
+
+// WHY: Older servers recorded viewer grants in an adjacent SQLite file.
+// Only clear it after the new records commit. Repeating the copy after a
+// crash merges rooms without losing either journal's pending revocations.
+fn move_previous_grants(database: &Database, path: &Path) -> Result<()> {
+    let previous_path = path.with_extension("camera-viewers.sqlite3");
+    if !previous_path.try_exists()? {
+        return Ok(());
+    }
+    let previous = rusqlite::Connection::open_with_flags(
+        previous_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    let mut statement = previous.prepare("SELECT identity, rooms FROM viewer_grants")?;
+    let mut rows = statement.query([])?;
+    database.write(|connection| {
+        while let Some(row) = rows.next()? {
+            let identity: String = row.get(0)?;
+            let rooms = serde_json::from_str(&row.get::<_, String>(1)?)?;
+            record_rooms(connection, &identity, &rooms)?;
+        }
+        Ok(())
+    })?;
+    previous.execute("DELETE FROM viewer_grants", [])?;
+    Ok(())
+}
+
+fn record_rooms(connection: &Connection, identity: &str, rooms: &BTreeSet<String>) -> Result<()> {
+    for room in rooms {
+        connection.execute(
+            "INSERT INTO rua_viewer_grants (identity, room) VALUES ($1, $2)
+             ON CONFLICT (identity, room) DO NOTHING",
+            params![identity, room],
+        )?;
+    }
+    Ok(())
 }
 
 #[async_trait]
 impl ViewerGrantJournal for LocalViewerGrants {
     async fn pending(&self) -> Result<Vec<(String, BTreeSet<String>)>> {
         self.run(|database| {
-            let mut query = database.prepare("SELECT identity, rooms FROM viewer_grants")?;
-            let rows = query.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            let rooms = database.read(|connection| {
+                connection.query_all(
+                    "SELECT identity, room FROM rua_viewer_grants",
+                    params![],
+                    |row| Ok((row.get::<String>(0)?, row.get::<String>(1)?)),
+                )
             })?;
-            let mut grants = Vec::new();
-            for row in rows {
-                let (identity, rooms) = row?;
-                grants.push((identity, serde_json::from_str(&rooms)?));
+            let mut grants = BTreeMap::<String, BTreeSet<String>>::new();
+            for (identity, room) in rooms {
+                grants.entry(identity).or_default().insert(room);
             }
-            Ok(grants)
+            Ok(grants.into_iter().collect())
         })
         .await
     }
 
     async fn record(&self, identity: String, rooms: BTreeSet<String>) -> Result<()> {
-        let rooms = serde_json::to_string(&rooms)?;
         self.run(move |database| {
-            database.execute(
-                // INVARIANT: Recording a grant again keeps every room either
-                // record named, so recovery revokes all of them.
-                "INSERT INTO viewer_grants (identity, rooms) VALUES (?1, ?2)
-                 ON CONFLICT (identity) DO UPDATE SET rooms = (
-                     SELECT json_group_array(value) FROM (
-                         SELECT value FROM json_each(viewer_grants.rooms)
-                         UNION SELECT value FROM json_each(excluded.rooms)))",
-                params![identity, rooms],
-            )?;
-            Ok(())
+            database.write(|connection| record_rooms(connection, &identity, &rooms))
         })
         .await
     }
 
     async fn finish(&self, identity: String) -> Result<()> {
         self.run(move |database| {
-            database.execute("DELETE FROM viewer_grants WHERE identity = ?1", [identity])?;
-            Ok(())
+            database.write(|connection| {
+                connection.execute(
+                    "DELETE FROM rua_viewer_grants WHERE identity = $1",
+                    params![identity],
+                )?;
+                Ok(())
+            })
         })
         .await
     }
