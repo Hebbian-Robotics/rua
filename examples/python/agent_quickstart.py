@@ -585,6 +585,15 @@ async def run_openai(
             revisions = next_observation_revisions(revisions, turn.results)
 
 
+def next_chat_request(
+    history: "Sequence[ChatCompletionMessageParam]",
+) -> "tuple[list[ChatCompletionMessageParam], list[ChatCompletionMessageParam]]":
+    # INVARIANT: The request is a copy of the kept history, so appending later
+    # replies to the kept history cannot change a request that was recorded.
+    retained = without_older_images(history)
+    return retained, list(retained)
+
+
 def without_older_images(
     history: "Sequence[ChatCompletionMessageParam]",
 ) -> "list[ChatCompletionMessageParam]":
@@ -653,10 +662,8 @@ async def run_openai_chat(
                 revisions = observation.revisions
             with agent_span(robot.tracer, "model turn", {"hebbian.turn": turn_number}):
                 # WHY: Keep the trimmed history, so superseded frames are released
-                # instead of only being left out of the request. Record a copy, so
-                # later replies cannot change an earlier request.
-                history = without_older_images(history)
-                sent = list(history)
+                # instead of only being left out of the request.
+                history, sent = next_chat_request(history)
                 completion = await client.chat.completions.create(
                     model=model, messages=sent, tools=tools
                 )

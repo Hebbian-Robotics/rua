@@ -88,6 +88,16 @@ function observationMessage(
   return { role: "user", content };
 }
 
+// INVARIANT: The request is a copy of the kept history, so appending later
+// replies to the kept history cannot change a request that was recorded.
+export function nextChatRequest(messages: ChatCompletionMessageParam[]): {
+  retained: ChatCompletionMessageParam[];
+  request: ChatCompletionMessageParam[];
+} {
+  const retained = withoutOlderImages(messages);
+  return { retained, request: [...retained] };
+}
+
 // WHY: The client resends the whole history, so camera frames from turns the
 // model has already answered would grow every request without bound. Keep the
 // first observation and the newest frames, even when later turns added none,
@@ -153,11 +163,11 @@ export class OpenAIChatConversation implements ModelConversation {
   async nextTurn(signal?: AbortSignal): Promise<ModelTurn | ModelRefusal> {
     // WHY: Keep the trimmed history, so superseded frames are released instead
     // of only being left out of the request.
-    this.messages = withoutOlderImages(this.messages);
+    const next = nextChatRequest(this.messages);
+    this.messages = next.retained;
     const request: ChatCompletionCreateParamsNonStreaming = {
       model: this.settings.model,
-      // INVARIANT: A copy, so later replies cannot change a recorded request.
-      messages: [...this.messages],
+      messages: next.request,
       ...(this.tools.length > 0 ? { tools: this.tools } : {}),
     };
     const completion = await this.client.chat.completions.create(request, {

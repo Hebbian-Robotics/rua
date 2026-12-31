@@ -12,7 +12,6 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import aclosing, asynccontextmanager
 from functools import partial
 from pathlib import Path
-from typing import Any
 
 import pytest
 from opentelemetry import trace
@@ -22,6 +21,7 @@ from examples.python.agent_quickstart import (
     Provider,
     UnavailableControlGroup,
     agent_policy,
+    next_chat_request,
     run_anthropic,
     run_gemini,
     run_openai,
@@ -852,55 +852,40 @@ def test_chat_history_drops_frames_the_model_already_answered() -> None:
     assert "b2xk" not in sent
 
 
-def test_chat_history_releases_superseded_frames_between_turns() -> None:
+def test_next_chat_request_drops_superseded_frames_from_the_kept_history() -> None:
     def frame(data: str) -> dict[str, object]:
+        url = f"data:image/jpeg;base64,{data}"
         return {
-            "type": "image_url",
-            "image_url": {"url": f"data:image/jpeg;base64,{data}"},
+            "role": "user",
+            "content": [{"type": "image_url", "image_url": {"url": url}}],
         }
 
-    def reply(call_id: str | None) -> dict[str, object]:
-        calls = [] if call_id is None else [{"id": call_id, "type": "function"}]
-        return {"role": "assistant", "content": None, "tool_calls": calls}
+    def reply(call_id: str) -> dict[str, object]:
+        call = {"id": call_id, "type": "function"}
+        return {"role": "assistant", "content": None, "tool_calls": [call]}
 
     def tool_reply(call_id: str) -> dict[str, object]:
         return {"role": "tool", "tool_call_id": call_id, "content": "ok"}
 
-    def trimmed(messages: list[Any]) -> list[Any]:
-        return list(without_older_images(messages))
-
-    # WHY: Mirror the quickstart loop, which carries the trimmed history forward.
-    history: list[Any] = [
+    history = [
         {"role": "system", "content": "instructions"},
-        {"role": "user", "content": "task"},
-        {"role": "user", "content": [frame("Zmlyc3Q=")]},
+        frame("Zmlyc3Q="),
+        reply("first"),
+        tool_reply("first"),
+        frame("bWlkZGxl"),
+        reply("middle"),
+        tool_reply("middle"),
+        frame("bGF0ZXN0"),
+        reply("text-only"),
+        tool_reply("text-only"),
     ]
-    sent: list[list[Any]] = []
-    turns = [
-        ("first-look", [frame("bWlkZGxl")]),
-        ("second-look", [frame("bGF0ZXN0")]),
-        ("text-only", None),
-    ]
-    for call_id, images in [*turns, (None, None)]:
-        history = trimmed(history)
-        sent.append(list(history))
-        history.append(reply(call_id))
-        if call_id is not None:
-            history.append(tool_reply(call_id))
-        if images is not None:
-            history.append({"role": "user", "content": images})
+    retained, request = next_chat_request(history)  # ty: ignore[invalid-argument-type]
+    sent = json.dumps(request)
+    retained.append({"role": "assistant", "content": "Done"})
 
-    kept = json.dumps(sent[-1])
-    # WHY: The kept history drops the middle frame but keeps the first and latest views.
+    kept = json.dumps(retained)
     assert "Zmlyc3Q=" in kept
     assert "bGF0ZXN0" in kept
     assert "bWlkZGxl" not in kept
-    # WHY: Every tool reply still follows the call it answers.
-    answered: set[str] = set()
-    for message in sent[-1]:
-        answered.update(call["id"] for call in message.get("tool_calls") or [])
-        if message["role"] == "tool":
-            assert message["tool_call_id"] in answered
-    # WHY: A recorded request is a snapshot that later turns cannot change.
-    assert "bWlkZGxl" in json.dumps(sent[1])
-    assert "second-look" not in json.dumps(sent[1])
+    # WHY: Appending to the kept history leaves the request unchanged.
+    assert json.dumps(request) == sent

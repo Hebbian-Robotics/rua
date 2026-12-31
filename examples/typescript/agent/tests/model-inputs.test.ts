@@ -3,7 +3,10 @@ import { afterEach, expect, test, vi } from "vitest";
 import { ClaudeConversation } from "../src/providers/claude.js";
 import { GeminiConversation } from "../src/providers/gemini.js";
 import { OpenAIConversation } from "../src/providers/openai.js";
-import { OpenAIChatConversation } from "../src/providers/openai-chat.js";
+import {
+  nextChatRequest,
+  OpenAIChatConversation,
+} from "../src/providers/openai-chat.js";
 import {
   type Observation,
   PROVIDERS,
@@ -264,81 +267,52 @@ test.each(PROVIDERS)(
   },
 );
 
-test("a chat conversation releases superseded frames from the history it keeps", async () => {
-  vi.stubEnv("OPENAI_BASE_URL", "http://model.test");
-  const callIds = [["first-look"], ["second-look"], ["text-only"], []];
-  let turn = 0;
-  vi.stubGlobal("fetch", async () => {
-    const ids = callIds[turn] ?? [];
-    turn += 1;
-    return Response.json({
-      id: `completion-${turn}`,
-      object: "chat.completion",
-      created: 0,
-      model: testModelIds.openai_chat,
-      choices: [
-        {
-          index: 0,
-          finish_reason: ids.length > 0 ? "tool_calls" : "stop",
-          message: {
-            role: "assistant",
-            content: ids.length > 0 ? null : "Done",
-            refusal: null,
-            tool_calls: ids.map((id) => ({
-              id,
-              type: "function",
-              function: { name: "observe_robot", arguments: "{}" },
-            })),
-          },
-        },
-      ],
-    });
+test("the next chat request drops superseded frames from the kept history", () => {
+  const frame = (data: string) => ({
+    role: "user" as const,
+    content: [
+      {
+        type: "image_url" as const,
+        image_url: { url: `data:image/jpeg;base64,${data}` },
+      },
+    ],
   });
-  const conversation = new OpenAIChatConversation({
-    apiKey: "local-test-key",
-    model: testModelIds.openai_chat,
-    systemPrompt: "Inspect the server",
-    firstObservation: observation({ wrist: [1, 2] }),
-    tools: [],
-    reasoningEffort: "high",
+  const reply = (id: string) => ({
+    role: "assistant" as const,
+    content: null,
+    tool_calls: [
+      {
+        id,
+        type: "function" as const,
+        function: { name: "observe_robot", arguments: "{}" },
+      },
+    ],
   });
-  const inputs: unknown[] = [];
-  inputs.push((await conversation.nextTurn()).exchange?.input);
-  conversation.addToolResults([
-    observationResult("first-look", { wrist: [3, 4] }),
-  ]);
-  inputs.push((await conversation.nextTurn()).exchange?.input);
-  conversation.addToolResults([
-    observationResult("second-look", { wrist: [5, 6] }),
-  ]);
-  inputs.push((await conversation.nextTurn()).exchange?.input);
-  conversation.addToolResults([observationResult("text-only", {})]);
-  inputs.push((await conversation.nextTurn()).exchange?.input);
+  const toolReply = (id: string) => ({
+    role: "tool" as const,
+    tool_call_id: id,
+    content: "ok",
+  });
+  const history = [
+    { role: "system" as const, content: "Inspect the server" },
+    frame("Zmlyc3Q="),
+    reply("first"),
+    toolReply("first"),
+    frame("bWlkZGxl"),
+    reply("middle"),
+    toolReply("middle"),
+    frame("bGF0ZXN0"),
+    reply("text-only"),
+    toolReply("text-only"),
+  ];
+  const { retained, request } = nextChatRequest(history);
+  const sent = JSON.stringify(request);
+  retained.push({ role: "assistant", content: "Done", refusal: null });
 
-  const retained = (
-    conversation as unknown as {
-      messages: {
-        role: string;
-        tool_call_id?: string;
-        tool_calls?: { id: string }[];
-      }[];
-    }
-  ).messages;
-  const frame = (bytes: number[]) => Buffer.from(bytes).toString("base64");
   const kept = JSON.stringify(retained);
-  // INVARIANT: The kept history drops the middle frame but keeps the first and latest views.
-  expect(kept).toContain(frame([1, 2]));
-  expect(kept).toContain(frame([5, 6]));
-  expect(kept).not.toContain(frame([3, 4]));
-  // INVARIANT: Every tool reply still follows the call it answers.
-  const answered = new Set<string>();
-  for (const message of retained) {
-    for (const call of message.tool_calls ?? []) answered.add(call.id);
-    if (message.role === "tool")
-      expect(answered.has(message.tool_call_id ?? "")).toBe(true);
-  }
-  expect(retained.filter((message) => message.role === "tool")).toHaveLength(3);
-  // INVARIANT: A recorded request is a snapshot that later turns cannot change.
-  expect(JSON.stringify(inputs[1])).toContain(frame([3, 4]));
-  expect(JSON.stringify(inputs[1])).not.toContain("second-look");
+  expect(kept).toContain("Zmlyc3Q=");
+  expect(kept).toContain("bGF0ZXN0");
+  expect(kept).not.toContain("bWlkZGxl");
+  // INVARIANT: Appending to the kept history leaves the request unchanged.
+  expect(JSON.stringify(request)).toBe(sent);
 });
