@@ -445,6 +445,19 @@ fn a_threshold_above_free_space_refuses_to_start_a_recording()
     ));
     // WHY: Refusing must not leave an empty recording behind.
     assert!(!directory.exists());
+    // WHY: A relative path has no existing ancestor until it is resolved against the
+    // working directory, so it must be refused the same way.
+    for relative in ["rua-low-disk-take", "rua-low-disk-parent/take"] {
+        let relative = Path::new(relative);
+        assert!(!relative.exists());
+        assert!(matches!(
+            ensure_disk_space_to_start(relative, u64::MAX, super::available_disk_space),
+            Err(RecorderError::LowDiskSpaceAtStartup {
+                minimum_bytes: u64::MAX
+            })
+        ));
+        assert!(!relative.exists());
+    }
     ensure_disk_space_to_start(&directory, 1, super::available_disk_space)?;
     ensure_disk_space_to_start(&directory, 0, |_: &Path| Ok(0))?;
     ensure_disk_space_to_start(&directory, 1_000, |_: &Path| {

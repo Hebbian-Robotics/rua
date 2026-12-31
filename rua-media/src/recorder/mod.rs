@@ -286,6 +286,15 @@ where
         return Ok(());
     }
     // WHY: The recording directory is created later, so check the disk that will hold it.
+    // A relative path is resolved first, because its ancestors end before the working
+    // directory and would otherwise skip the check.
+    let directory = match std::path::absolute(directory) {
+        Ok(directory) => directory,
+        Err(error) => {
+            tracing::warn!(%error, "Cannot resolve the recording directory before recording");
+            return Ok(());
+        }
+    };
     let Some(existing) = directory.ancestors().find(|path| path.exists()) else {
         return Ok(());
     };
