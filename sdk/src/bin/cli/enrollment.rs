@@ -8,7 +8,8 @@ use std::time::Duration;
 use clap::Args;
 use hebbian_rua::Error;
 use hebbian_rua::contracts::{
-    ControllerPairingFailure, Identifier, RobotEnrollment, RobotEnrollmentRequest,
+    AdapterSerial, ControllerPairingFailure, Identifier, RobotEnrollment, RobotEnrollmentRequest,
+    So101Enrollment,
 };
 use hebbian_rua::hosted::parse_origin;
 use reqwest::{Client, RequestBuilder, Url, redirect::Policy};
@@ -29,6 +30,9 @@ pub(super) struct AddRobot {
     /// Workspace name or UUID. Required if you administer multiple workspaces.
     #[arg(long)]
     workspace: Option<String>,
+    /// Enroll a physical SO-101 using its verified local setup and calibration.
+    #[arg(long, value_name = "SERIAL", value_parser = |serial: &str| AdapterSerial::try_from(serial.to_owned()))]
+    so101: Option<AdapterSerial>,
     /// Save the new controller credentials here. Defaults to the RUA configuration directory.
     #[arg(long)]
     connection_file: Option<PathBuf>,
@@ -51,9 +55,7 @@ impl AddRobot {
             Err(error) => return Err(storage_error(&error)),
         }
         let origin = parse_origin(api_url)?;
-        let local = matches!(origin.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
-        let (origin, bearer) = if local
-            && crate::read_bearer_token()?.is_none()
+        let (origin, bearer) = if crate::read_bearer_token()?.is_none()
             && hosted_session::signed_in_api_origin(api_url)
                 .await?
                 .is_none()
@@ -74,16 +76,22 @@ impl AddRobot {
                 id
             } else {
                 let request = client.get(format!("{origin}v1/workspaces"));
-                let memberships = send(&client, request, bearer.as_deref()).await?;
+                let memberships = send(&client, request, bearer.as_deref(), true).await?;
                 hosted::select_workspace(&memberships, &selection)?
             }),
         };
         let companion = runtime::controller().map_err(Error::Connection)?;
+        let so101 = self
+            .so101
+            .as_ref()
+            .map(|serial| read_so101_enrollment(&companion, serial))
+            .transpose()?;
         let pending = PendingEnrollment::open(
             &configuration_directory()?.join("enrollments"),
             &origin,
             workspace_id,
             &self.name,
+            self.so101.as_ref(),
         )
         .map_err(|error| storage_error(&error))?;
         let request =
@@ -93,9 +101,11 @@ impl AddRobot {
                     name: self.name,
                     workspace_id,
                     request_id: pending.id,
+                    so101,
                 });
-        let enrollment: RobotEnrollment = send(&client, request, bearer.as_deref()).await?;
-        pair_controller(&enrollment, &companion, &connection)?;
+        let enrollment: RobotEnrollment =
+            send(&client, request, bearer.as_deref(), self.so101.is_none()).await?;
+        pair_controller(&enrollment, &companion, &connection, self.so101.as_ref())?;
         if let Err(error) = fs::remove_file(&pending.path) {
             eprintln!(
                 "Paired successfully but could not remove the pending enrollment file: {error}"
@@ -118,6 +128,7 @@ async fn send<T: DeserializeOwned>(
     client: &Client,
     request: RequestBuilder,
     bearer: Option<&str>,
+    allow_server_detail: bool,
 ) -> Result<T, Error> {
     let request = match bearer {
         Some(token) => request.bearer_auth(token),
@@ -126,10 +137,38 @@ async fn send<T: DeserializeOwned>(
     let response = hebbian_rua::telemetry::execute(client, request.build()?).await?;
     let status = response.status();
     if !status.is_success() {
+        if status == reqwest::StatusCode::UNAUTHORIZED && bearer.is_none() {
+            return Err(Error::Connection(
+                "Run rua auth login to use this RUA API".into(),
+            ));
+        }
         if status == reqwest::StatusCode::NOT_FOUND {
             return Err(Error::Http {
                 status: status.as_u16(),
                 body: "This server does not offer self-service robot enrollment. Check the API URL or ask the server operator.".into(),
+            });
+        }
+        // WHY: A validation error can echo the uploaded setup or calibration.
+        if !allow_server_detail {
+            let message = match status {
+                reqwest::StatusCode::UNAUTHORIZED => "Sign in with rua auth login and retry.",
+                reqwest::StatusCode::FORBIDDEN => "Check your workspace enrollment permissions.",
+                reqwest::StatusCode::BAD_REQUEST => {
+                    "Check the robot name, workspace and SO-101 calibration."
+                }
+                reqwest::StatusCode::CONFLICT => {
+                    "Check the robot name and available SO-101 enrollment slots with the server operator."
+                }
+                reqwest::StatusCode::UNPROCESSABLE_ENTITY => {
+                    "Check the calibration and confirm the server supports SO-101 enrollment."
+                }
+                _ => {
+                    "SO-101 enrollment failed. Retry the same command or contact the server operator."
+                }
+            };
+            return Err(Error::Http {
+                status: status.as_u16(),
+                body: message.into(),
             });
         }
         let detail = response.json::<Value>().await.ok().and_then(|body| {
@@ -148,15 +187,43 @@ async fn send<T: DeserializeOwned>(
         .map_err(|_| Error::Connection("Invalid robot enrollment response".to_owned()))
 }
 
+fn read_so101_enrollment(
+    companion: &Path,
+    serial: &AdapterSerial,
+) -> Result<So101Enrollment, Failure> {
+    let output = Command::new(companion)
+        .args(["enrollment-so101", serial.as_str()])
+        .env_remove("RUA_API_TOKEN")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|error| Failure::Io(format!("Cannot start the controller: {error}")))?;
+    if !output.status.success() {
+        return Err(Failure::Usage(
+            "Cannot verify the SO-101 setup. Check the adapter serial and local calibration before retrying.".into(),
+        ));
+    }
+    let enrollment: So101Enrollment = serde_json::from_slice(&output.stdout)
+        .map_err(|_| Failure::Io("Invalid SO-101 setup from the controller companion".into()))?;
+    if &enrollment.serial != serial {
+        return Err(Failure::Usage(
+            "The verified SO-101 setup belongs to a different adapter.".into(),
+        ));
+    }
+    Ok(enrollment)
+}
+
 fn pair_controller(
     enrollment: &RobotEnrollment,
     companion: &Path,
     connection: &Path,
+    so101: Option<&AdapterSerial>,
 ) -> Result<(), Failure> {
     if parse_origin(&enrollment.endpoint)?.scheme() != "https" {
         return Err(Error::Connection("Controller pairing requires HTTPS".into()).into());
     }
-    let mut child = Command::new(companion)
+    let mut command = Command::new(companion);
+    command
         .args([
             "controller",
             "--pair-only",
@@ -164,7 +231,11 @@ fn pair_controller(
             &enrollment.endpoint,
             "--connection-file",
         ])
-        .arg(connection)
+        .arg(connection);
+    if let Some(serial) = so101 {
+        command.args(["--so101", serial.as_str()]);
+    }
+    let mut child = command
         .env_remove("RUA_API_TOKEN")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -209,12 +280,17 @@ impl PendingEnrollment {
         origin: &Url,
         workspace: Option<Uuid>,
         name: &Identifier,
+        so101: Option<&AdapterSerial>,
     ) -> io::Result<Self> {
         fs::create_dir_all(directory)?;
-        let key = format!(
+        let mut key = format!(
             "{origin}/{}/{name}",
             workspace.map_or_default(|id| id.to_string())
         );
+        if let Some(serial) = so101 {
+            key.push_str("/so101/");
+            key.push_str(serial.as_str());
+        }
         let path = directory.join(hex::encode(Sha256::digest(key.as_bytes())));
         // WHY: A lost response may follow a successful registration. Keep only the
         // random request ID until the controller saves the credentials.
@@ -252,6 +328,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn changing_an_adapter_or_switching_to_a_stand_in_starts_a_new_enrollment() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let api = Url::parse("https://api.example.com").unwrap();
+        let name = Identifier::try_from("bench".to_owned()).unwrap();
+        let first = AdapterSerial::try_from("USB01".to_owned()).unwrap();
+        let second = AdapterSerial::try_from("USB02".to_owned()).unwrap();
+        let open = |serial| PendingEnrollment::open(directory.path(), &api, None, &name, serial);
+        let request_id = open(Some(&first))?.id;
+        assert_eq!(open(Some(&first))?.id, request_id);
+        assert_ne!(open(Some(&second))?.id, request_id);
+        assert_ne!(open(None)?.id, request_id);
+        Ok(())
+    }
+
+    #[test]
     fn retries_share_a_private_id_only_for_the_same_pending_robot() -> io::Result<()> {
         let directory = tempfile::tempdir()?;
         let api = Url::parse("https://api.example.com").unwrap();
@@ -262,6 +353,7 @@ mod tests {
                 origin,
                 workspace,
                 &Identifier::try_from(name.to_owned()).unwrap(),
+                None,
             )
         };
         let pending = open(&api, Some(workspace), "bench")?;

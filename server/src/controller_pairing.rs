@@ -9,7 +9,10 @@ use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
-use crate::database::{Connection, Database, params};
+#[cfg(test)]
+use crate::database::Database;
+use crate::database::{Connection, params};
+use crate::enrollment::{EnrollmentDatabase, EnrollmentPool};
 
 const CODE_TTL: Duration = Duration::from_mins(15);
 const MAXIMUM_CODE_FILE_BYTES: u64 = 1024;
@@ -120,60 +123,61 @@ pub fn issue_code(path: &Path) -> anyhow::Result<Uuid> {
 pub(crate) enum PairingSource {
     File(PathBuf),
     Enrollment {
-        database: Database,
+        store: EnrollmentDatabase,
+        endpoint: String,
+        workspace: Option<Uuid>,
         controller: String,
     },
 }
 
 impl PairingSource {
-    pub(crate) fn for_controller(
+    pub(crate) fn for_listener(
         file: Option<PathBuf>,
-        enrollment_database: Option<&Database>,
+        pool: Option<&EnrollmentPool>,
+        provisioning: &hebbian_contracts::ControllerProvisioning,
         controller: &str,
-    ) -> anyhow::Result<Option<Self>> {
+    ) -> Option<Self> {
+        use hebbian_contracts::ProvisionedControlGroup;
         if let Some(path) = file {
-            return Ok(Some(Self::File(path)));
+            return Some(Self::File(path));
         }
-        let Some(database) = enrollment_database else {
-            return Ok(None);
-        };
-        let pending = database.read(|connection| {
-            connection.query_row(
-                "SELECT EXISTS (SELECT 1 FROM rua_enrollment_codes WHERE controller_id = $1)",
-                params![controller],
-                |row| row.get::<bool>(0),
-            )
+        let pool = pool?;
+        // INVARIANT: Removing a listener or disabling physical enrollment also
+        // disables outstanding codes for that template on the next startup.
+        let arm = provisioning
+            .control_groups
+            .values()
+            .find_map(|group| match group {
+                ProvisionedControlGroup::PairedSo101 { arm } => Some(arm.as_ref()),
+                ProvisionedControlGroup::Registered { .. }
+                | ProvisionedControlGroup::Profile { .. } => None,
+            });
+        let slot = pool.slots.iter().find(|slot| {
+            slot.provisioning(controller, arm)
+                .is_ok_and(|expected| &expected == provisioning)
         })?;
-        Ok(pending.then(|| Self::Enrollment {
-            database: database.clone(),
+        Some(Self::Enrollment {
+            store: pool.store.clone(),
+            endpoint: slot.endpoint.clone(),
+            workspace: slot.workspace_id,
             controller: controller.to_owned(),
-        }))
+        })
     }
 
     pub(crate) fn redeem(&self, code: Uuid) -> anyhow::Result<bool> {
         match self {
             Self::File(path) => redeem_code(path, code),
             Self::Enrollment {
-                database,
+                store,
+                endpoint,
+                workspace,
                 controller,
-            } => database.write(|connection| {
-                // INVARIANT: A configuration change invalidates the code. Check the
-                // workspace again in the same transaction that consumes the code.
-                Ok(connection.execute(
-                    "DELETE FROM rua_enrollment_codes WHERE controller_id = $1 AND code = $2
-                     AND EXISTS (
-                         SELECT 1 FROM robot_enrollments e JOIN arm_assignments a
-                         ON a.arm_id = e.controller_id AND a.workspace_id = e.workspace_id
-                         WHERE e.controller_id = $1 AND e.created_at > $3
-                     )",
-                    params![controller, code.to_string(), enrollment_cutoff()?],
-                )? == 1)
-            }),
+            } => store.redeem_pairing(controller, code, endpoint, *workspace),
         }
     }
 }
 
-fn enrollment_cutoff() -> anyhow::Result<i64> {
+pub(crate) fn enrollment_cutoff() -> anyhow::Result<i64> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     Ok(i64::try_from(now.saturating_sub(CODE_TTL.as_secs()))?)
 }
@@ -277,13 +281,14 @@ mod tests {
         let code = pending(request)?.context("Missing code")?;
         assert!(pending(request)?.is_some_and(|existing| existing == code));
         assert!(pending(Uuid::new_v4())?.is_none());
-        let restarted = Database::sqlite(&path)?;
-        let pairing = PairingSource::for_controller(None, Some(&restarted), controller)?
-            .context("Enrollment missing after restart")?;
-        assert!(!pairing.redeem(Uuid::new_v4())?);
-        assert!(pairing.redeem(code)?);
+        let restarted = EnrollmentDatabase::from(Database::sqlite(&path)?);
+        let endpoint = "https://bench.example";
+        assert!(!restarted.redeem_pairing(controller, code, "https://new.example", None)?);
+        assert!(!restarted.redeem_pairing(controller, code, endpoint, Some(Uuid::new_v4()))?);
+        assert!(!restarted.redeem_pairing(controller, Uuid::new_v4(), endpoint, None)?);
+        assert!(restarted.redeem_pairing(controller, code, endpoint, None)?);
         assert!(pending(request)?.is_none());
-        assert!(!pairing.redeem(code)?);
+        assert!(!restarted.redeem_pairing(controller, code, endpoint, None)?);
         Ok(())
     }
 
@@ -297,8 +302,6 @@ mod tests {
         let pending =
             || database.read(|connection| pending_enrollment_code(connection, controller, request));
         let code = pending()?.context("Missing code")?;
-        let pairing = PairingSource::for_controller(None, Some(&database), controller)?
-            .context("Missing enrollment")?;
         database.write(|connection| {
             connection.execute(
                 "UPDATE robot_enrollments SET created_at = 0 WHERE controller_id = $1",
@@ -306,7 +309,12 @@ mod tests {
             )
         })?;
         assert!(pending()?.is_none());
-        assert!(!pairing.redeem(code)?);
+        assert!(!EnrollmentDatabase::from(database.clone()).redeem_pairing(
+            controller,
+            code,
+            "https://bench.example",
+            None
+        )?);
         Ok(())
     }
 

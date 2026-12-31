@@ -6467,6 +6467,24 @@
         "oneOf": [
           {
             "additionalProperties": false,
+            "description": "One remote SO-101 with an isolated calibration supplied during pairing.",
+            "properties": {
+              "arm": {
+                "$ref": "#/components/schemas/So101Enrollment"
+              },
+              "source": {
+                "const": "paired_so101",
+                "type": "string"
+              }
+            },
+            "required": [
+              "source",
+              "arm"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
             "description": "A physical arm, built from the arm registry by its USB adapter serial.\nOnly hardware and remote controllers drive one.",
             "properties": {
               "base_pose": {
@@ -7802,6 +7820,17 @@
             "format": "uuid",
             "type": "string"
           },
+          "so101": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/So101Enrollment"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only accepted on a listener explicitly configured for physical SO-101 arms."
+          },
           "workspace_id": {
             "format": "uuid",
             "type": [
@@ -8903,6 +8932,31 @@
             "type": "object"
           }
         ]
+      },
+      "So101Enrollment": {
+        "additionalProperties": false,
+        "description": "A calibrated SO-101 on the controller computer. These are the two\nregistration documents, never paths into either computer's registry.",
+        "properties": {
+          "calibration_json": {
+            "maxLength": 8192,
+            "type": "string"
+          },
+          "serial": {
+            "description": "The serial of an arm's USB controller board. A replaced board is a new arm.",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "type": "string"
+          },
+          "setup_toml": {
+            "maxLength": 4096,
+            "type": "string"
+          }
+        },
+        "required": [
+          "serial",
+          "setup_toml",
+          "calibration_json"
+        ],
+        "type": "object"
       },
       "SpanStatus": {
         "properties": {

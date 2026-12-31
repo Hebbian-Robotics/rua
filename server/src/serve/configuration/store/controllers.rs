@@ -74,6 +74,29 @@ fn decode_controller(row: Row<'_>) -> Result<ControllerProvisioningRevision> {
     Ok(record)
 }
 
+pub(crate) fn active_adapter(
+    connection: &Connection,
+    serial: &hebbian_contracts::AdapterSerial,
+) -> Result<bool> {
+    let controllers = connection.query_all(
+        "SELECT controller_id, record FROM rua_controllers",
+        params![],
+        decode_controller,
+    )?;
+    Ok(controllers.iter().any(|controller| {
+        controller.retired_unix_millis.is_none()
+            && controller
+                .provisioning
+                .control_groups
+                .values()
+                .any(|group| {
+                    group.serial().is_some_and(|current| {
+                        current.as_str().eq_ignore_ascii_case(serial.as_str())
+                    })
+                })
+    }))
+}
+
 pub(crate) fn read_controller(
     connection: &Connection,
     controller: &Identifier,
@@ -118,11 +141,16 @@ pub(crate) fn insert_controller(
     controller: &Identifier,
     provisioning: &ControllerProvisioning,
 ) -> Result<()> {
-    write_controller(
-        connection,
+    let record = next_revision(
         controller,
+        None,
         0,
         ProvisioningChange::Replace(provisioning),
+    )?
+    .context("A new controller must have a provisioning record")?;
+    connection.execute(
+        "INSERT INTO rua_controllers (controller_id, record) VALUES ($1, $2)",
+        params![controller.as_str(), serde_json::to_string(&record)?],
     )?;
     Ok(())
 }
@@ -213,8 +241,9 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::controller_pairing::{PairingSource, pending_enrollment_code, seed_enrollment};
+    use crate::controller_pairing::{pending_enrollment_code, seed_enrollment};
     use crate::database::Database;
+    use crate::enrollment::EnrollmentDatabase;
 
     fn provisioning() -> ControllerProvisioning {
         serde_json::from_value(serde_json::json!({
@@ -234,16 +263,18 @@ mod tests {
         let mut assignment = provisioning();
         store.commit_controller(&controller, 0, &assignment, None)?;
         seed_enrollment(&database, controller.as_str(), request)?;
-        let pairing = PairingSource::for_controller(None, Some(&database), controller.as_str())?
-            .context("Missing pending enrollment")?;
-
         store.commit_controller(&controller, 1, &assignment, None)?;
         let code = database
             .read(|connection| pending_enrollment_code(connection, controller.as_str(), request))?
             .context("An unchanged controller must retain its pending code")?;
         assignment.media_address = Some("127.0.0.1:9000".parse()?);
         store.commit_controller(&controller, 1, &assignment, None)?;
-        assert!(!pairing.redeem(code)?);
+        assert!(!EnrollmentDatabase::from(database.clone()).redeem_pairing(
+            controller.as_str(),
+            code,
+            "https://bench.example",
+            None
+        )?);
         Ok(())
     }
 

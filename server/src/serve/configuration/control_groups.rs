@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
-use hebbian_contracts::{AdapterSerial, ControllerDeploymentMode, PlantAccess};
+use hebbian_contracts::{AdapterSerial, ControllerDeploymentMode, PlantAccess, So101Enrollment};
 use hebbian_rua_controller::config::{BasePose, ControllerConfigInput, SimPlantConfig};
 use hebbian_rua_controller::control_loop::validate_control_group_configs;
 use hebbian_rua_server::profile::{self, JointLimitSource, RobotProfile};
@@ -46,6 +46,20 @@ pub(super) struct ControlGroupBuilder {
 }
 
 impl ControlGroupBuilder {
+    pub(super) fn build_paired_so101(
+        &self,
+        name: &str,
+        arm: &So101Enrollment,
+        work_directory: &Path,
+    ) -> anyhow::Result<ConfiguredControlGroup> {
+        ensure!(
+            matches!(self.plant, ControlGroupPlant::Remote),
+            "Paired SO-101 arms require a remote controller"
+        );
+        let input = crate::so101::paired_configuration(arm, &self.profile_directory)?;
+        self.write(name, input, None, Some(arm.serial.clone()), work_directory)
+    }
+
     pub(super) fn build_registered(
         &self,
         name: &str,
@@ -64,13 +78,7 @@ impl ControlGroupBuilder {
             serial: serial.as_str(),
             registry_directory: None,
         };
-        let (robot, snapshot) = selection.registered_remote_profile(&self.profile_directory)?;
-        let mut input = profile::controller_config_input(
-            &robot,
-            hebbian_rua_so101::registration::CONTROL_GROUP_NAME,
-            JointLimitSource::Calibration,
-            Some(snapshot.path()),
-        )?;
+        let mut input = selection.configuration(&self.profile_directory)?;
         if matches!(self.plant, ControlGroupPlant::Hardware) {
             // WHY: Resolve the local port only when this controller starts.
             hebbian_rua_so101::selection::assign_usb(&mut input, serial.as_str())?;

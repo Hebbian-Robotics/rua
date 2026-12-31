@@ -55,6 +55,15 @@ impl HostedStore {
         Ok(Some(Self { namespace, pool }))
     }
 
+    pub(in crate::serve::configuration) fn enrollment(
+        &self,
+    ) -> crate::enrollment::EnrollmentDatabase {
+        crate::enrollment::EnrollmentDatabase {
+            database: crate::database::Database::Postgres(self.pool.clone()),
+            namespace: Some(self.namespace.clone()),
+        }
+    }
+
     fn inventory(&self, statement: &'static str) -> InventoryQuery<'_> {
         query_scalar(statement).bind(&self.namespace)
     }

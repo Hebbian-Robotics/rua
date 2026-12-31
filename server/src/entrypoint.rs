@@ -33,6 +33,13 @@ pub fn run_controller_cli() -> anyhow::Result<()> {
 
 fn run_controller_command(command: ControllerCommand) -> anyhow::Result<()> {
     match command {
+        ControllerCommand::EnrollmentSo101 { serial } => {
+            let arm = crate::so101::connected_enrollment(&serial).map_err(|_| {
+                anyhow::anyhow!(hebbian_contracts::ControllerPairingFailure::HardwareUnavailable)
+            })?;
+            serde_json::to_writer(std::io::stdout(), &arm)?;
+            Ok(())
+        }
         ControllerCommand::Controller(arguments) => run::run_controller(arguments),
         ControllerCommand::MotorRuntime {
             directory,

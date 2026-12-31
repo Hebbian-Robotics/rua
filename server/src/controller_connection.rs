@@ -3,7 +3,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
-use hebbian_contracts::ControllerPairingFailure;
+use hebbian_contracts::{ControllerPairingFailure, So101Enrollment};
 use hebbian_rua_controller::controller_transport::ControllerInstanceId;
 use hebbian_rua_controller_cloud::redeem_controller_pairing_code;
 use serde::{Deserialize, Serialize};
@@ -48,6 +48,7 @@ impl SharedAssignment {
                 endpoint: format!("http://{address}"),
                 credential,
                 shared: Some(self),
+                binding: None,
             },
         )?;
         // WHY: A crash can leave a connection file behind after the port is reused.
@@ -69,6 +70,15 @@ impl SharedAssignment {
     }
 }
 
+// ROBOT-SAFETY: An enrollment always pins the permitted plant, including when
+// the operator selected a stand-in. Only operator-managed connections omit it.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum EnrollmentBinding {
+    StandIn,
+    So101 { arm: So101Enrollment },
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RememberedController {
@@ -76,6 +86,8 @@ struct RememberedController {
     credential: Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shared: Option<SharedAssignment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    binding: Option<EnrollmentBinding>,
 }
 
 #[derive(Clone)]
@@ -83,6 +95,7 @@ pub(crate) struct ControllerTarget {
     pub endpoint: Endpoint,
     pub credential: String,
     pub shared: Option<SharedConnection>,
+    pub binding: Option<EnrollmentBinding>,
     pub instance: ControllerInstanceId,
 }
 
@@ -102,9 +115,21 @@ pub(crate) fn claim_saved_connection(
     Ok(connection_lock)
 }
 
-pub(crate) fn pair_new_controller(address: String, path: &Path) -> anyhow::Result<()> {
-    let result = lock_connection(path)
-        .and_then(|_connection_lock| pair_controller(address, path, PairingDestination::CreateNew));
+pub(crate) fn pair_new_controller(
+    address: String,
+    path: &Path,
+    so101: Option<&str>,
+) -> anyhow::Result<()> {
+    let result = lock_connection(path).and_then(|_connection_lock| {
+        let binding = match so101 {
+            Some(serial) => EnrollmentBinding::So101 {
+                arm: crate::so101::connected_enrollment(serial)
+                    .map_err(|_| anyhow::anyhow!(ControllerPairingFailure::HardwareUnavailable))?,
+            },
+            None => EnrollmentBinding::StandIn,
+        };
+        pair_controller(address, path, PairingDestination::CreateNew(binding))
+    });
     result.map_err(|error| {
         let reason = if let Some(reason) = error.downcast_ref::<ControllerPairingFailure>() {
             *reason
@@ -148,7 +173,7 @@ impl ControllerTarget {
         address: Option<String>,
         connection_file: Option<PathBuf>,
     ) -> anyhow::Result<Self> {
-        let (endpoint, credential, shared) = if let Some(address) = address {
+        let (endpoint, credential, shared, binding) = if let Some(address) = address {
             ensure!(
                 connection_file.is_none(),
                 "Use --connection-file without --server-endpoint to load a saved connection"
@@ -169,11 +194,15 @@ impl ControllerTarget {
                 }
                 _ => anyhow::bail!("Controller endpoint must use HTTPS or a loopback IP"),
             };
-            (endpoint, credential, None)
+            (endpoint, credential, None, None)
         } else {
             let path = connection_file.map_or_else(default_connection_file, Ok)?;
             let (remembered, publication) = read_connection(&path)?;
             let endpoint = if remembered.shared.is_some() {
+                ensure!(
+                    remembered.binding.is_none(),
+                    "An enrolled robot requires a network assignment"
+                );
                 let endpoint = Endpoint::from_shared(remembered.endpoint)?;
                 ensure!(
                     endpoint.uri().scheme_str() == Some("http")
@@ -191,6 +220,7 @@ impl ControllerTarget {
                     assignment,
                     publication: std::sync::Arc::new(publication),
                 }),
+                remembered.binding,
             )
         };
         ensure!(
@@ -202,6 +232,7 @@ impl ControllerTarget {
             endpoint,
             credential,
             shared,
+            binding,
             instance: ControllerInstanceId(*Uuid::new_v4().as_bytes()),
         })
     }
@@ -275,15 +306,14 @@ fn read_connection(path: &Path) -> anyhow::Result<(RememberedController, std::fs
             && metadata.permissions().mode().trailing_zeros() >= 6,
         "Saved controller connection must be private"
     );
-    let remembered: RememberedController =
-        serde_json::from_reader(&file).context("Invalid saved controller connection")?;
+    let remembered: RememberedController = serde_json::from_reader(&file)
+        .map_err(|_| anyhow::anyhow!("Invalid saved controller connection"))?;
     Ok((remembered, file))
 }
 
-#[derive(Clone, Copy)]
 enum PairingDestination {
     Replace,
-    CreateNew,
+    CreateNew(EnrollmentBinding),
 }
 
 fn pair_controller(
@@ -292,7 +322,7 @@ fn pair_controller(
     destination: PairingDestination,
 ) -> anyhow::Result<()> {
     let endpoint = https_endpoint(&address).context(ControllerPairingFailure::SecureConnection)?;
-    if matches!(destination, PairingDestination::CreateNew) {
+    if matches!(destination, PairingDestination::CreateNew(_)) {
         match path.symlink_metadata() {
             Ok(_) => {
                 return Err(
@@ -344,20 +374,63 @@ fn save_connection(
     address: String,
     credential: Uuid,
 ) -> anyhow::Result<()> {
+    let binding = match destination {
+        PairingDestination::Replace => None,
+        PairingDestination::CreateNew(binding) => Some(binding),
+    };
+    let create_new = binding.is_some();
     serde_json::to_writer(
         temporary.as_file_mut(),
         &RememberedController {
             endpoint: address,
             shared: None,
+            binding,
             credential,
         },
     )?;
     temporary.as_file().sync_all()?;
-    match destination {
-        PairingDestination::Replace => temporary.persist(path),
-        PairingDestination::CreateNew => temporary.persist_noclobber(path),
+    if create_new {
+        temporary.persist_noclobber(path)
+    } else {
+        temporary.persist(path)
     }
     .with_context(|| format!("Cannot save controller connection {}", path.display()))?;
     eprintln!("Controller connection saved");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enrollment_pins_the_arm_across_restarts_and_cannot_overwrite_it() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("controller.json");
+        let arm = So101Enrollment {
+            serial: "ARM_A".to_owned().try_into().map_err(anyhow::Error::msg)?,
+            setup_toml: "profile = 'so101'".into(),
+            calibration_json: "{}".into(),
+        };
+        let save = |destination| {
+            save_connection(
+                tempfile::NamedTempFile::new_in(directory.path())?,
+                &path,
+                destination,
+                "https://localhost".into(),
+                Uuid::new_v4(),
+            )
+        };
+        save(PairingDestination::CreateNew(EnrollmentBinding::So101 {
+            arm: arm.clone(),
+        }))?;
+        assert!(save(PairingDestination::CreateNew(EnrollmentBinding::StandIn)).is_err());
+        let (connection, _) = read_connection(&path)?;
+        assert!(
+            matches!(connection.binding, Some(EnrollmentBinding::So101 { arm: saved }) if saved == arm)
+        );
+        save(PairingDestination::Replace)?;
+        assert!(read_connection(&path)?.0.binding.is_none());
+        Ok(())
+    }
 }

@@ -242,21 +242,7 @@ fn provider_url(value: &str) -> Result<Url> {
 }
 
 impl Provider {
-    pub(super) fn from_environment(
-        address: SocketAddr,
-        factory: Option<WorkspaceIdentityFactory>,
-    ) -> Result<Option<Self>> {
-        let Some(path) = std::env::var_os("RUA_WORKSPACE_OIDC_CONFIG") else {
-            return Ok(None);
-        };
-        ensure!(
-            address.ip().to_canonical().is_loopback(),
-            "Bind the shared workspace server to loopback behind an HTTPS reverse proxy"
-        );
-        Self::load(Path::new(&path), factory).map(Some)
-    }
-
-    fn load(path: &Path, factory: Option<WorkspaceIdentityFactory>) -> Result<Self> {
+    pub(super) fn load(path: &Path, factory: Option<WorkspaceIdentityFactory>) -> Result<Self> {
         let config: Configuration = serde_json::from_slice(&std::fs::read(path)?)
             .context("Invalid RUA workspace OIDC configuration")?;
         let api_url = provider_url(&config.api_url)?;

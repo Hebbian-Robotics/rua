@@ -1,3 +1,4 @@
+mod enrollment;
 mod robots;
 
 use crate::database::{Connection, params};
@@ -244,7 +245,8 @@ fn local_view(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::controller_pairing::{PairingSource, pending_enrollment_code, seed_enrollment};
+    use crate::controller_pairing::{pending_enrollment_code, seed_enrollment};
+    use crate::enrollment::EnrollmentDatabase;
     use anyhow::Context;
 
     #[test]
@@ -285,8 +287,6 @@ mod tests {
         let pending =
             || database.read(|connection| pending_enrollment_code(connection, controller, request));
         let code = pending()?.context("Missing enrollment")?;
-        let source = PairingSource::for_controller(None, Some(&database), controller)?
-            .context("No active pairing source")?;
         let controllers = [ControllerDescriptor {
             id: controller.to_owned(),
             control_group_ids: vec![controller.to_owned()],
@@ -311,7 +311,12 @@ mod tests {
             .unwrap();
         assign(created).await.unwrap();
         assign(original).await.unwrap();
-        assert!(!source.redeem(code)?);
+        assert!(!EnrollmentDatabase::from(database.clone()).redeem_pairing(
+            controller,
+            code,
+            "https://bench.example",
+            None
+        )?);
         Ok(())
     }
 }

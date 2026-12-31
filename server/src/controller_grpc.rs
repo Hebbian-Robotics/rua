@@ -454,6 +454,7 @@ mod tests {
         PublishedConfiguration::load(
             vec![(control_group.to_owned(), config_path)],
             &std::collections::BTreeMap::new(),
+            false,
         )
     }
 
@@ -474,6 +475,7 @@ mod tests {
         let assigned = PublishedConfiguration::load(
             vec![("arm".into(), config_path)],
             &[("arm".into(), "assigned-usb-serial".into())].into(),
+            false,
         )?;
         assert_ne!(first.id, assigned.id);
         Ok(())
@@ -499,7 +501,7 @@ mod tests {
         let control_groups = vec![("arm".into(), config_path)];
         crate::controller_bootstrap::local_configuration_id(&control_groups)?;
         let error =
-            PublishedConfiguration::load(control_groups, &std::collections::BTreeMap::new())
+            PublishedConfiguration::load(control_groups, &std::collections::BTreeMap::new(), false)
                 .err()
                 .expect("remote transfer rejects the external mesh");
         assert!(format!("{error:#}").contains("Invalid relative controller asset path"));

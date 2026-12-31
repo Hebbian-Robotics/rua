@@ -184,8 +184,42 @@ API clients can use `GET /v1/workspaces`, `GET /v1/robots`,
 `GET /v1/workspaces/{workspace_id}/control-groups`, `POST /v1/workspaces` with a JSON
 `name`, and `POST /v1/workspaces/{workspace_id}/control-groups` with a JSON `control_group_id`.
 
-These routes are available on loopback servers outside gateway membership
-mode. Local workspace assignments organize arms for the local operator.
+Without sign-in, clients share one operator identity. Workspaces organize
+robots, and every client has access to every workspace. Use **Default**
+unless you want separate groups of robots.
+
+### Share a server without sign-in
+
+By default only clients on the server computer can use the API. For a
+private network, bind to the server's private IP and explicitly enable
+unauthenticated access. Replace the example address with your own. This
+example starts an empty SQLite fleet with recording disabled.
+
+```sh
+RUA_DATABASE_URL="sqlite://$HOME/rua-lab.sqlite3" \
+  rua server start --http-address 10.0.0.5:8792 --allow-unauthenticated \
+  --local-only-no-remote-cameras
+```
+
+**Anyone who can reach the API can control all robots, read available
+recordings, change workspace assignments and claim enabled enrollment slots.**
+Restrict access to trusted devices with your firewall or private network.
+The server serves plain HTTP. For HTTPS, put a TLS proxy in front of it
+and restrict direct access to the server port.
+
+On another computer on that network, set the server URL and check access.
+
+```sh
+unset RUA_API_TOKEN
+export RUA_API_URL=http://10.0.0.5:8792
+rua workspaces list
+rua robot list
+```
+
+No account or invitation is needed. For [remote robot enrollment](robot-enrollment.md#enroll-without-sign-in),
+use the HTTPS API URL. The flag leaves fleet management credentials and
+controller pairing in place. Remove it before enabling
+`RUA_WORKSPACE_OIDC_CONFIG` for per-user access.
 
 ### Enable shared workspace API access
 

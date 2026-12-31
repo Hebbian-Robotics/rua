@@ -1,7 +1,7 @@
 # Try robot enrollment from source
 
-This experiment lets a workspace administrator register a simulated robot and
-lets another member connect by name. It requires a server built from this
+A workspace administrator can pair a stand-in or a calibrated SO-101.
+Another workspace member can then connect by name. It requires a server built from this
 checkout with enrollment enabled. The public cloud and released CLI do not
 offer this workflow yet.
 
@@ -49,6 +49,61 @@ rua disconnect --robot bench
 If the same name appears in several workspaces, pass the robot ID from the
 listing. Each member uses their own sign-in. Keep the controller connection
 file on the robot computer.
+
+## Enroll without sign-in
+
+On a [private network](install-from-source.md#share-a-server-without-sign-in),
+start the server with `--allow-unauthenticated` and the same enrollment
+settings, management token and controller root key as in the local example.
+Keep those secrets on the server. Use an HTTPS proxy for the API. Give the
+controller listener its own reachable HTTPS endpoint, trusted certificate
+and matching private key. The example's loopback addresses only work on
+the same computer.
+
+On the robot computer, select the HTTPS API and pair a stand-in. Remote
+enrollment requires HTTPS because the response contains a pairing code.
+Pass `--workspace Lab` if there is more than one workspace.
+
+```sh
+unset RUA_API_TOKEN
+export RUA_API_URL=https://robots.example.com
+rua robot add bench
+rua controller start
+```
+
+On the second computer set the same `RUA_API_URL` and leave
+`RUA_API_TOKEN` unset. Follow the robot listing and connection steps
+above, skipping sign-in. Anyone with access can operate the robot.
+
+## Pair a calibrated SO-101
+
+The server operator must opt in to physical enrollment by setting
+`"allow_so101": true` on a dedicated `robot_enrollment` listener like
+the one below. Its default profile must still be a stand-in. Restrict the
+listener to the intended `workspace_id` on a shared server. Install the
+[SO-101 assets](install-from-source.md) on the server.
+
+On the robot computer, finish [SO-101 calibration](so101-calibration.md)
+first. Connect the calibrated adapter and use its USB serial in place of
+`ARM_A`. The CLI reads the local SO-101 registry, including
+`SO101_SETUP_DIRECTORY` if set.
+
+```sh
+rua robot add bench --workspace Lab --so101 ARM_A
+```
+
+This sends the adapter serial and the validated settings from `setup.toml`
+and `calibration.json` to your server. The server keeps that snapshot with
+the new controller. Pairing does not start motor control. Review who has
+access to the workspace before running `rua controller start`. Members
+can command the arm while the controller runs.
+
+Use matching controller and server builds. The controller checks the local
+setup, assigned adapter, calibration, model and control settings before
+binding the device. A changed calibration requires a fresh enrollment.
+This path supports one arm without custom `power.toml` or `motion.toml`
+overrides, cameras or a separate motor runtime. Keep any required local
+safety limits in place and use operator provisioning for other setups.
 
 ## Run both sides locally on Linux
 
@@ -129,7 +184,8 @@ before starting the server. The CLI commands stay the same.
   its own `address`, `endpoint` and loopback `media_address` with a distinct
   port, even with cameras disabled. An optional `workspace_id` on a listener
   restricts it to one workspace. Otherwise any workspace admin can claim it.
-- Only stand-in profiles are supported. The example uses no motors or cameras.
+- Without the explicit SO-101 option, enrollment pairs a stand-in. The
+  local example uses no motors or cameras.
 - If the enrollment response is lost, repeat the same command on the same
   computer within 15 minutes. A redeemed code cannot be recovered. Expired
   or abandoned reservations still occupy a listener. Automatic reclamation

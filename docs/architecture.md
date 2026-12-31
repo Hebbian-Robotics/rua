@@ -56,10 +56,18 @@ authorization rules. These deployments retain control of sign-up and membership.
 One API serves every robot. Robot operations live under
 `/v1/robots/{robot_id}`. Operator routes such as configuration and pairing live
 under `/v1/controllers/{controller_id}` and need the operator's credential.
-This repository owns every route, authentication, robot lookup and the update
-message for removed routes. A hosted service plugs in through extension
-points: a workspace catalog, an identity provider and a recording archive. It
-adds only its own fleet, billing and infrastructure.
+The server owns request handling, robot lookup and controller pairing.
+An embedding service can supply a workspace catalog, identity verifier and
+recording archive through `ServerExtensions`.
+
+The [enrollment transaction](../server/src/run/groups/workspaces/catalog/enrollment.rs)
+reserves a robot, checks the workspace assignment again before returning a
+pending code and redeems it once on the assigned listener. SQLite and
+PostgreSQL run the same queries. For a deployment with a separate PostgreSQL
+configuration login, that login calls `rua_enrollment.authorize` with its
+namespace, issuer and subject. The database exposes the eligible workspace
+and inventory rows through restricted views for the transaction. The
+workspace login never needs permission to provision a controller.
 
 ## Job system, compiler and runtime
 
