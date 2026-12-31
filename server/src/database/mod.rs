@@ -25,14 +25,32 @@ const SCHEMA: &str = concat!(
 #[derive(Clone)]
 pub(crate) enum Database {
     Sqlite(Arc<PathBuf>),
-    Postgres(sqlx_postgres::PgPool),
+    Postgres(Arc<PostgresDatabase>),
+}
+
+pub(crate) struct PostgresDatabase {
+    pub(crate) pool: sqlx_postgres::PgPool,
+    deployment: Option<Deployment>,
+}
+
+pub(crate) struct Deployment {
+    namespace: String,
+    scope: PostgresScope,
+}
+
+pub(crate) enum PostgresScope {
+    Inventory,
+    Catalog(Arc<dyn crate::workspace_catalog::WorkspacePolicy>),
 }
 
 // WHY: The drivers both roll back a dropped transaction. Callers never need
 // to pair BEGIN with cleanup on each early return.
 pub(crate) enum Connection<'database> {
     Sqlite(rusqlite::Transaction<'database>),
-    Postgres(RefCell<Transaction<'static, Postgres>>),
+    Postgres(
+        RefCell<Transaction<'static, Postgres>>,
+        Option<&'database Deployment>,
+    ),
 }
 
 pub(crate) fn sqlite_path() -> Option<PathBuf> {
@@ -61,7 +79,45 @@ fn sqlite_connection(path: &Path) -> Result<rusqlite::Connection> {
     Ok(connection)
 }
 
+impl Connection<'_> {
+    pub(crate) fn external_inventory(&self) -> bool {
+        matches!(self, Self::Postgres(_, Some(_)))
+    }
+}
+
 impl Database {
+    pub(crate) fn scoped_postgres(
+        pool: sqlx_postgres::PgPool,
+        namespace: String,
+        scope: PostgresScope,
+    ) -> Self {
+        Self::Postgres(Arc::new(PostgresDatabase {
+            pool,
+            deployment: Some(Deployment { namespace, scope }),
+        }))
+    }
+
+    fn deployment(&self) -> Option<&Deployment> {
+        match self {
+            Self::Postgres(database) => database.deployment.as_ref(),
+            Self::Sqlite(_) => None,
+        }
+    }
+
+    pub(crate) fn namespace(&self) -> Option<&str> {
+        self.deployment()
+            .map(|deployment| deployment.namespace.as_str())
+    }
+
+    pub(crate) fn workspace_policy(
+        &self,
+    ) -> Option<&dyn crate::workspace_catalog::WorkspacePolicy> {
+        match &self.deployment()?.scope {
+            PostgresScope::Catalog(policy) => Some(policy.as_ref()),
+            PostgresScope::Inventory => None,
+        }
+    }
+
     pub(crate) fn configured() -> Result<Self> {
         if let Some(path) = sqlite_path() {
             ensure!(
@@ -160,14 +216,18 @@ impl Database {
                 };
                 Connection::Sqlite(sqlite.transaction_with_behavior(behavior)?)
             }
-            Self::Postgres(pool) => {
-                Connection::Postgres(RefCell::new(postgres::begin(pool, write)?))
+            Self::Postgres(database) => {
+                let deployment = database.deployment.as_ref();
+                let transaction = postgres::begin(&database.pool, write, deployment)?;
+                Connection::Postgres(RefCell::new(transaction), deployment)
             }
         };
         let result = operation(&connection)?;
         match connection {
             Connection::Sqlite(transaction) => transaction.commit()?,
-            Connection::Postgres(transaction) => postgres::wait(transaction.into_inner().commit())?,
+            Connection::Postgres(transaction, _) => {
+                postgres::wait(transaction.into_inner().commit())?;
+            }
         }
         Ok(result)
     }

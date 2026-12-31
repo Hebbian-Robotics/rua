@@ -252,18 +252,20 @@ fn enrollment_store(
     slots: &mut [EnrollmentSlot],
     default_media_address: std::net::SocketAddr,
 ) -> anyhow::Result<EnrollmentDatabase> {
-    match (store, extensions.workspace_catalog) {
-        (Some(Store::BuiltIn(database)), None) => Ok(database.clone().into()),
-        (Some(Store::Hosted(authority)), Some(_)) => {
-            // WHY: The authority checks effective media ports across all
-            // controllers. Built-in records retain their optional override.
-            for slot in slots {
-                slot.media_address.get_or_insert(default_media_address);
-            }
-            Ok(authority.enrollment())
+    let inventory = store.context("Robot enrollment requires a controller inventory")?;
+    let managed = inventory.database.namespace().is_some();
+    ensure!(
+        managed == extensions.workspace_catalog.is_some(),
+        "Robot enrollment requires matching inventory and workspace catalog"
+    );
+    if managed {
+        // WHY: The authority checks effective media ports across all
+        // controllers. Built-in records retain their optional override.
+        for slot in slots {
+            slot.media_address.get_or_insert(default_media_address);
         }
-        _ => anyhow::bail!("Robot enrollment requires matching inventory and workspace catalog"),
     }
+    Ok(inventory.database.clone().into())
 }
 
 pub(crate) fn serve(
@@ -277,7 +279,7 @@ pub(crate) fn serve(
     if token.is_none() {
         source.require_unmanaged()?;
     }
-    let database = source.database();
+    let database = source.workspace_database();
     // WHY: A fresh default instance still supports device discovery. Selecting a database
     // explicitly starts an empty fleet until the operator provisions the first controller.
     let explicit_device = arguments.selection.is_explicit();

@@ -4,7 +4,10 @@ use hebbian_contracts::{
     ControllerFleet, ControllerProvisioning, ControllerProvisioningRevision, Identifier,
 };
 
-use super::{ConfigurationDenial, Store};
+use super::{
+    ConfigurationDenial, Store,
+    approvals::{Approval, Change},
+};
 
 fn now_millis() -> u64 {
     std::time::SystemTime::now()
@@ -110,12 +113,26 @@ pub(crate) fn read_controller(
 
 fn write_controller(
     connection: &Connection,
+    approval: Option<Approval<'_>>,
     controller: &Identifier,
     expected: u64,
     change: ProvisioningChange<'_>,
 ) -> Result<ControllerProvisioningRevision> {
     let current = read_controller(connection, controller)?;
-    let Some(next) = next_revision(controller, current.as_ref(), expected, change)? else {
+    let next = next_revision(controller, current.as_ref(), expected, change)?;
+    if let Some(approval) = approval {
+        let change = match change {
+            // WHY: Stored JSON may omit a default supplied by the typed record.
+            // Consume the approval without rewriting the same assignment.
+            ProvisioningChange::Replace(target) if next.is_none() => {
+                Change::ConfirmController(target)
+            }
+            ProvisioningChange::Replace(target) => Change::CommitController(target),
+            ProvisioningChange::Retire { .. } => Change::RetireController,
+        };
+        return approval.apply(connection, controller.as_str(), expected, change);
+    }
+    let Some(next) = next else {
         return current.context("Unchanged controller has a stored revision");
     };
     // INVARIANT: A replacement or retirement invalidates any unredeemed
@@ -157,39 +174,32 @@ pub(crate) fn insert_controller(
 
 impl Store {
     pub(in crate::serve::configuration) fn list_controllers(&self) -> Result<ControllerFleet> {
-        match self {
-            Self::BuiltIn(database) => database.read(|connection| {
-                let controllers = connection.query_all(
-                    "SELECT controller_id, record FROM rua_controllers ORDER BY controller_id",
-                    params![],
-                    decode_controller,
-                )?;
-                // INVARIANT: Every change advances one revision, including retirement.
-                // Retired records stay in the fleet, so the sum is the generation.
-                let generation = controllers.iter().try_fold(0_u64, |generation, record| {
-                    generation
-                        .checked_add(record.revision)
-                        .context("Generation overflow")
-                })?;
-                Ok(ControllerFleet {
-                    generation,
-                    controllers,
-                })
-            }),
-            Self::Hosted(database) => database.list_controllers(),
-        }
+        self.database.read(|connection| {
+            let controllers = connection.query_all(
+                "SELECT controller_id, record FROM rua_controllers ORDER BY controller_id",
+                params![],
+                decode_controller,
+            )?;
+            // INVARIANT: Every change advances one revision, including retirement.
+            // Retired records stay in the fleet, so the sum is the generation.
+            let generation = controllers.iter().try_fold(0_u64, |generation, record| {
+                generation
+                    .checked_add(record.revision)
+                    .context("Generation overflow")
+            })?;
+            Ok(ControllerFleet {
+                generation,
+                controllers,
+            })
+        })
     }
 
     pub(in crate::serve::configuration) fn read_controller(
         &self,
         controller: &Identifier,
     ) -> Result<Option<ControllerProvisioningRevision>> {
-        match self {
-            Self::BuiltIn(database) => {
-                database.read(|connection| read_controller(connection, controller))
-            }
-            Self::Hosted(database) => database.read_controller(controller),
-        }
+        self.database
+            .read(|connection| read_controller(connection, controller))
     }
 
     pub(in crate::serve::configuration) fn commit_controller(
@@ -199,19 +209,15 @@ impl Store {
         provisioning: &ControllerProvisioning,
         operator_proof: Option<&str>,
     ) -> Result<ControllerProvisioningRevision> {
-        match self {
-            Self::BuiltIn(database) => database.write(|connection| {
-                write_controller(
-                    connection,
-                    controller,
-                    expected,
-                    ProvisioningChange::Replace(provisioning),
-                )
-            }),
-            Self::Hosted(database) => {
-                database.commit_controller(controller, expected, provisioning, operator_proof)
-            }
-        }
+        self.edit(operator_proof, |connection, approval| {
+            write_controller(
+                connection,
+                approval,
+                controller,
+                expected,
+                ProvisioningChange::Replace(provisioning),
+            )
+        })
     }
 
     pub(in crate::serve::configuration) fn retire_controller(
@@ -220,21 +226,17 @@ impl Store {
         expected: u64,
         operator_proof: Option<&str>,
     ) -> Result<ControllerProvisioningRevision> {
-        match self {
-            Self::BuiltIn(database) => database.write(|connection| {
-                write_controller(
-                    connection,
-                    controller,
-                    expected,
-                    ProvisioningChange::Retire {
-                        at_unix_millis: now_millis(),
-                    },
-                )
-            }),
-            Self::Hosted(database) => {
-                database.retire_controller(controller, expected, operator_proof)
-            }
-        }
+        self.edit(operator_proof, |connection, approval| {
+            write_controller(
+                connection,
+                approval,
+                controller,
+                expected,
+                ProvisioningChange::Retire {
+                    at_unix_millis: now_millis(),
+                },
+            )
+        })
     }
 }
 
@@ -257,7 +259,7 @@ mod tests {
     fn replacing_a_controller_invalidates_its_pending_enrollment() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let database = Database::sqlite(&directory.path().join("rua.sqlite3"))?;
-        let store = Store::BuiltIn(database.clone());
+        let store = Store::from(database.clone());
         let controller = Identifier::try_from("bench".to_owned()).map_err(anyhow::Error::msg)?;
         let request = uuid::Uuid::new_v4();
         let mut assignment = provisioning();
@@ -281,7 +283,7 @@ mod tests {
     #[test]
     fn controllers_are_versioned_retired_for_good_and_change_the_generation() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let store = Store::BuiltIn(Database::sqlite(&directory.path().join("rua.sqlite3"))?);
+        let store = Store::from(Database::sqlite(&directory.path().join("rua.sqlite3"))?);
         let pair = Identifier::try_from("pair".to_owned()).map_err(anyhow::Error::msg)?;
         assert_eq!(store.list_controllers()?.generation, 0);
 

@@ -73,15 +73,11 @@ impl EnrollmentSlot {
 #[derive(Clone)]
 pub(crate) struct EnrollmentDatabase {
     pub(crate) database: Database,
-    pub(crate) namespace: Option<String>,
 }
 
 impl From<Database> for EnrollmentDatabase {
     fn from(database: Database) -> Self {
-        Self {
-            database,
-            namespace: None,
-        }
+        Self { database }
     }
 }
 

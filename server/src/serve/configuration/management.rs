@@ -74,7 +74,7 @@ pub(super) fn start(
         &arguments.http,
         capabilities,
         Some(manager.clone()),
-        manager.store.database(),
+        manager.store.workspace_database(),
         extensions,
     );
     drop(manager);
@@ -753,10 +753,9 @@ impl Management for GroupManager {
         &self,
         group: &str,
         composition: &Composition,
-        adopt: Option<&hebbian_contracts::RobotId>,
     ) -> Result<hebbian_contracts::RobotRecord> {
         ensure!(self.provisioned(group), "Unprovisioned controller");
-        self.store.record_robot(group, composition, adopt)
+        self.store.record_robot(group, composition)
     }
 
     fn read_robot(

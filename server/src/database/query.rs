@@ -102,7 +102,7 @@ impl Connection<'_> {
             Self::Sqlite(connection) => {
                 Ok(connection.execute(sql, rusqlite::params_from_iter(parameters))?)
             }
-            Self::Postgres(transaction) => {
+            Self::Postgres(transaction, _) => {
                 let mut connection = transaction.borrow_mut();
                 let changed =
                     postgres::wait(bound_query(sql, parameters).execute(&mut **connection))?;
@@ -127,7 +127,7 @@ impl Connection<'_> {
                 }
                 Ok(results)
             }
-            Self::Postgres(transaction) => {
+            Self::Postgres(transaction, _) => {
                 let mut connection = transaction.borrow_mut();
                 let rows =
                     postgres::wait(bound_query(sql, parameters).fetch_all(&mut **connection))?;

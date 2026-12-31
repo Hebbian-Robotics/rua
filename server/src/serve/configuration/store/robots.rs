@@ -66,17 +66,28 @@ fn record_composition(
     controller: &str,
     composition: &Composition,
     sha256: String,
-    adopt: Option<&RobotId>,
 ) -> Result<RobotRecord> {
+    // INVARIANT: Adopt the catalog ID inside the write transaction, including
+    // a fresh assignment after regrouping. A retired ID is never reused, even
+    // if the workspace still points at it until the next discovery request.
+    let assigned = connection.query_optional(
+        "SELECT id FROM workspace_robots robot WHERE controller_id = $1
+         AND NOT EXISTS (SELECT 1 FROM rua_robot_records history WHERE history.id = robot.id)",
+        params![controller],
+        |row| RobotId::try_from(row.get::<String>(0)?).map_err(anyhow::Error::msg),
+    )?;
     let minted = now_millis();
-    let id = if let Some(mut current) = current_record(connection, controller)? {
-        if current.composition_sha256.as_deref() == Some(sha256.as_str()) {
+    if let Some(mut current) = current_record(connection, controller)? {
+        if assigned.is_none() && current.composition_sha256.as_deref() == Some(sha256.as_str()) {
             return Ok(current);
         }
-        if current
-            .composition
-            .as_ref()
-            .is_some_and(|recorded| identifies_host(recorded, composition))
+        // WHY: A legacy record with no composition already identifies this
+        // robot, just like one that still needs its board identified.
+        if assigned.is_none()
+            && current
+                .composition
+                .as_ref()
+                .is_none_or(|recorded| identifies_host(recorded, composition))
         {
             current.composition = Some(composition.clone());
             current.composition_sha256 = Some(sha256);
@@ -92,17 +103,9 @@ fn record_composition(
             "UPDATE rua_robot_records SET retired_unix_millis = $1 WHERE id = $2",
             params![minted, current.id.as_str()],
         )?;
-        None
-    } else {
-        // WHY: The first recorded composition adopts the robot ID already
-        // visible to workspace members. A retired ID can never be reused.
-        match adopt {
-            Some(id) if read_record(connection, id)?.is_none() => Some(id.clone()),
-            _ => None,
-        }
-    };
+    }
     let record = RobotRecord {
-        id: match id {
+        id: match assigned {
             Some(id) => id,
             None => {
                 RobotId::try_from(uuid::Uuid::new_v4().to_string()).map_err(anyhow::Error::msg)?
@@ -132,44 +135,39 @@ impl Store {
         &self,
         controller: &str,
         composition: &Composition,
-        adopt: Option<&RobotId>,
     ) -> Result<RobotRecord> {
         let sha256 = composition_sha256(composition)?;
-        match self {
-            Self::BuiltIn(database) => database.write(|connection| {
-                record_composition(connection, controller, composition, sha256, adopt)
-            }),
-            Self::Hosted(database) => database.record_robot(controller, composition, sha256),
-        }
+        self.database.write(|connection| {
+            if self.database.namespace().is_some() {
+                // WHY: Inventory operators can regroup controllers independently
+                // of the server. Lock their assignment before reading the ID.
+                connection.query_row(
+                    "SELECT rua_inventory.lock_robot($1)",
+                    params![controller],
+                    |_| Ok(()),
+                )?;
+            }
+            record_composition(connection, controller, composition, sha256)
+        })
     }
 
     pub(in crate::serve) fn current_robot(&self, controller: &str) -> Result<Option<RobotRecord>> {
-        match self {
-            Self::BuiltIn(database) => {
-                database.read(|connection| current_record(connection, controller))
-            }
-            Self::Hosted(database) => database.current_robot(controller),
-        }
+        self.database
+            .read(|connection| current_record(connection, controller))
     }
 
     pub(in crate::serve) fn read_robot(&self, id: &RobotId) -> Result<Option<RobotRecord>> {
-        match self {
-            Self::BuiltIn(database) => database.read(|connection| read_record(connection, id)),
-            Self::Hosted(database) => database.read_robot(id),
-        }
+        self.database.read(|connection| read_record(connection, id))
     }
 
     pub(in crate::serve) fn list_robots(&self) -> Result<Vec<RobotRecord>> {
-        match self {
-            Self::BuiltIn(database) => database.read(|connection| {
-                connection.query_all(
-                    "SELECT id, controller_id, record, retired_unix_millis FROM rua_robot_records ORDER BY id",
-                    params![],
-                    decode_robot,
-                )
-            }),
-            Self::Hosted(database) => database.list_robots(),
-        }
+        self.database.read(|connection| {
+            connection.query_all(
+                "SELECT id, controller_id, record, retired_unix_millis FROM rua_robot_records ORDER BY id",
+                params![],
+                decode_robot,
+            )
+        })
     }
 
     // INVARIANT: Corrections are only appended, never edited or removed.
@@ -184,32 +182,26 @@ impl Store {
             reason: request.reason,
             correction: request.correction,
         };
-        match self {
-            Self::BuiltIn(database) => database.write(|connection| {
-                // WHY: Corrections in the same millisecond still need a stable
-                // order. Serialized writers assign a position at commit time.
-                connection.execute(
-                    "INSERT INTO rua_robot_corrections (position, record)
-                     SELECT COALESCE(MAX(position), 0) + 1, $1 FROM rua_robot_corrections",
-                    params![serde_json::to_string(&recorded)?],
-                )?;
-                Ok(recorded)
-            }),
-            Self::Hosted(database) => database.record_correction(&recorded),
-        }
+        self.database.write(|connection| {
+            // WHY: Corrections in the same millisecond still need a stable
+            // order. Serialized writers assign a position at commit time.
+            connection.execute(
+                "INSERT INTO rua_robot_corrections (position, record)
+                 SELECT COALESCE(MAX(position), 0) + 1, $1 FROM rua_robot_corrections",
+                params![serde_json::to_string(&recorded)?],
+            )?;
+            Ok(recorded)
+        })
     }
 
     pub(in crate::serve) fn list_corrections(&self) -> Result<Vec<RecordedRobotCorrection>> {
-        match self {
-            Self::BuiltIn(database) => database.read(|connection| {
-                connection.query_all(
-                    "SELECT record FROM rua_robot_corrections ORDER BY position",
-                    params![],
-                    |row| Ok(serde_json::from_str(&row.get::<String>(0)?)?),
-                )
-            }),
-            Self::Hosted(database) => database.list_corrections(),
-        }
+        self.database.read(|connection| {
+            connection.query_all(
+                "SELECT record FROM rua_robot_corrections ORDER BY position",
+                params![],
+                |row| Ok(serde_json::from_str(&row.get::<String>(0)?)?),
+            )
+        })
     }
 }
 
@@ -229,17 +221,16 @@ mod tests {
     #[test]
     fn the_same_composition_keeps_its_robot_and_any_change_retires_it() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let store = Store::BuiltIn(Database::sqlite(&directory.path().join("rua.sqlite3"))?);
+        let store = Store::from(Database::sqlite(&directory.path().join("rua.sqlite3"))?);
         let stand_in = || composition(&serde_json::json!({"kind": "stand_in"}), 0.2);
-        let first = store.record_robot("pair", &stand_in()?, None)?;
-        assert_eq!(store.record_robot("pair", &stand_in()?, None)?.id, first.id);
+        let first = store.record_robot("pair", &stand_in()?)?;
+        assert_eq!(store.record_robot("pair", &stand_in()?)?.id, first.id);
         let second = store.record_robot(
             "pair",
             &composition(&serde_json::json!({"kind": "stand_in"}), 0.3)?,
-            None,
         )?;
         assert_ne!(second.id, first.id);
-        let reverted = store.record_robot("pair", &stand_in()?, None)?;
+        let reverted = store.record_robot("pair", &stand_in()?)?;
         assert_ne!(
             reverted.id, first.id,
             "Undoing a change is still a new robot"
@@ -258,16 +249,23 @@ mod tests {
     #[test]
     fn the_first_record_adopts_an_existing_id_and_a_reported_board_keeps_it() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let store = Store::BuiltIn(Database::sqlite(&directory.path().join("rua.sqlite3"))?);
+        let store = Store::from(Database::sqlite(&directory.path().join("rua.sqlite3"))?);
         let existing = RobotId::try_from("6a1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f".to_owned())
             .map_err(anyhow::Error::msg)?;
         let unidentified = composition(&serde_json::json!({"kind": "unidentified"}), 0.2)?;
-        let adopted = store.record_robot("pair", &unidentified, Some(&existing))?;
+        store.database.write(|connection| {
+            connection.execute(
+                "INSERT INTO workspace_robots (id, controller_id) VALUES ($1, 'pair')",
+                params![existing.as_str()],
+            )?;
+            Ok(())
+        })?;
+        let adopted = store.record_robot("pair", &unidentified)?;
         assert_eq!(adopted.id, existing);
         let board = |serial: &str| {
             composition(&serde_json::json!({"kind": "board", "serial": serial}), 0.2)
         };
-        let identified = store.record_robot("pair", &board("100000003e2a9f1c")?, None)?;
+        let identified = store.record_robot("pair", &board("100000003e2a9f1c")?)?;
         assert_eq!(
             identified.id, existing,
             "Learning the board is not a new robot"
@@ -279,8 +277,50 @@ mod tests {
                 .retired_unix_millis
                 .is_none()
         );
-        let moved = store.record_robot("pair", &board("100000003e2a9f1d")?, None)?;
+        let moved = store.record_robot("pair", &board("100000003e2a9f1d")?)?;
         assert_ne!(moved.id, existing, "A different board is a different robot");
+        Ok(())
+    }
+
+    #[test]
+    fn regrouping_replaces_a_legacy_identity_even_with_unchanged_composition() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::from(Database::sqlite(&directory.path().join("rua.sqlite3"))?);
+        let original = "02a016cb-0744-40fd-bc15-1e61f87999bf";
+        let replacement = "01e1a7de-51cc-48d7-924e-fdfd4b606267";
+        let legacy = serde_json::json!({
+            "id": original, "controller": "pair", "composition": null, "minted_unix_millis": 5
+        });
+        store.database.write(|connection| {
+            connection.execute(
+                "INSERT INTO workspace_robots (id, controller_id) VALUES ($1, 'pair')",
+                params![original],
+            )?;
+            connection.execute(
+                "INSERT INTO rua_robot_records (id, controller_id, record) VALUES ($1, 'pair', $2)",
+                params![original, legacy.to_string()],
+            )?;
+            Ok(())
+        })?;
+        let installed = composition(&serde_json::json!({"kind": "stand_in"}), 0.2)?;
+        let first = store.record_robot("pair", &installed)?;
+        assert_eq!(first.id.as_str(), original);
+        assert_eq!(first.minted_unix_millis, 5);
+        store.database.write(|connection| {
+            connection.execute(
+                "UPDATE workspace_robots SET id = $1 WHERE controller_id = 'pair'",
+                params![replacement],
+            )?;
+            Ok(())
+        })?;
+        let regrouped = store.record_robot("pair", &installed)?;
+        assert_eq!(regrouped.id.as_str(), replacement);
+        let retired = store.read_robot(&first.id)?.context("Missing original")?;
+        assert_eq!(retired.composition, Some(installed));
+        assert_eq!(
+            retired.retired_unix_millis,
+            Some(regrouped.minted_unix_millis)
+        );
         Ok(())
     }
 
@@ -288,17 +328,24 @@ mod tests {
     fn restarting_preserves_retirement_and_never_reuses_an_adopted_id() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("rua.sqlite3");
-        let store = Store::BuiltIn(Database::sqlite(&path)?);
+        let store = Store::from(Database::sqlite(&path)?);
         let host = serde_json::json!({"kind": "stand_in"});
-        let first = store.record_robot("pair", &composition(&host, 0.2)?, None)?;
-        let second = store.record_robot("pair", &composition(&host, 0.3)?, None)?;
+        let first = store.record_robot("pair", &composition(&host, 0.2)?)?;
+        let second = store.record_robot("pair", &composition(&host, 0.3)?)?;
         drop(store);
-        let restarted = Store::BuiltIn(Database::sqlite(&path)?);
+        let restarted = Store::from(Database::sqlite(&path)?);
         let retired = restarted
             .read_robot(&first.id)?
             .context("Missing the first robot")?;
         assert_eq!(retired.retired_unix_millis, Some(second.minted_unix_millis));
-        let other = restarted.record_robot("other", &composition(&host, 0.2)?, Some(&first.id))?;
+        restarted.database.write(|connection| {
+            connection.execute(
+                "INSERT INTO workspace_robots (id, controller_id) VALUES ($1, 'other')",
+                params![first.id.as_str()],
+            )?;
+            Ok(())
+        })?;
+        let other = restarted.record_robot("other", &composition(&host, 0.2)?)?;
         assert_ne!(other.id, first.id);
         assert_eq!(restarted.current_robot("pair")?, Some(second));
         assert_eq!(restarted.read_robot(&first.id)?, Some(retired));

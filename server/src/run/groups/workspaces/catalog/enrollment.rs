@@ -2,7 +2,7 @@ use anyhow::Result;
 use hebbian_contracts::{Identifier, RobotEnrollmentRequest, WorkspaceRole};
 use uuid::Uuid;
 
-use super::{Actor, visible_workspaces};
+use super::{Actor, administrator, visible_workspaces};
 use crate::controller_pairing::{
     enrollment_cutoff, issue_enrollment_code, pending_enrollment_code,
 };
@@ -18,7 +18,7 @@ impl EnrollmentDatabase {
         operation: impl FnOnce(&Connection<'_>) -> Result<T>,
     ) -> Result<T> {
         self.database.write(|connection| {
-            if let Some(namespace) = &self.namespace {
+            if let Some(namespace) = self.database.namespace() {
                 // INVARIANT: The inventory login and deployment must match.
                 // The restricted views expose only the caller's eligible workspaces.
                 let (issuer, subject) = actor.and_then(Actor::principal).unwrap_or_default();
@@ -115,14 +115,6 @@ impl EnrollmentDatabase {
             )? == 1)
         })
     }
-}
-
-fn administrator(database: &Connection, actor: &Actor, workspace: &str) -> Result<bool> {
-    Ok(visible_workspaces(database, actor)?
-        .iter()
-        .any(|membership| {
-            membership.workspace.id == workspace && matches!(membership.role, WorkspaceRole::Admin)
-        }))
 }
 
 fn reserve_controller(

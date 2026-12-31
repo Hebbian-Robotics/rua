@@ -218,6 +218,31 @@ pub enum RobotAccess {
     Refused(String),
 }
 
+// WHY: A deployment can provide an indexed authorization lookup on the
+// session hot path and impose access limits without replacing catalog storage.
+#[async_trait]
+pub trait WorkspacePolicy: Send + Sync {
+    // INVARIANT: Updates and removals use the same canonical subject as sign-in.
+    fn member_subject(&self, subject: &str) -> CatalogWrite<String>;
+
+    async fn robot_access(&self, workspace: &str) -> anyhow::Result<RobotAccess>;
+
+    // INVARIANT: A route must be visible to this principal in the same namespace.
+    async fn robot_route(&self, actor: &Actor, robot: Uuid) -> anyhow::Result<RobotLookup>;
+}
+
+pub fn postgres_catalog(
+    pool: sqlx_postgres::PgPool,
+    namespace: String,
+    policy: Arc<dyn WorkspacePolicy>,
+) -> Arc<dyn WorkspaceCatalog> {
+    Arc::new(crate::database::Database::scoped_postgres(
+        pool,
+        namespace,
+        crate::database::PostgresScope::Catalog(policy),
+    ))
+}
+
 pub type CatalogWrite<T = ()> = Result<T, CatalogWriteError>;
 
 // INVARIANT: Clients see the refusal message. Never include database errors or secrets.

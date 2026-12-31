@@ -3,14 +3,14 @@ use hebbian_contracts::{
     CameraId, CameraRecord, CameraRevision, ConfigurationRevision, GroupConfiguration,
 };
 
-use crate::database::{Connection, Database, params};
+use crate::database::{Connection, Database, PostgresScope, params, postgres};
 
+mod approvals;
 mod controllers;
-mod hosted;
 mod robots;
 
+use approvals::Change;
 pub(crate) use controllers::{active_adapter, insert_controller, read_controller};
-use hosted::HostedStore;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ConfigurationDenial {
@@ -33,9 +33,14 @@ impl std::fmt::Display for ConfigurationDenial {
     }
 }
 
-pub(super) enum Store {
-    BuiltIn(Database),
-    Hosted(HostedStore),
+pub(super) struct Store {
+    pub(super) database: Database,
+}
+
+impl From<Database> for Store {
+    fn from(database: Database) -> Self {
+        Self { database }
+    }
 }
 
 impl Store {
@@ -48,22 +53,38 @@ impl Store {
             std::env::var_os("RUA_WORKSPACE_DATABASE").is_none(),
             "Replace RUA_WORKSPACE_DATABASE with RUA_DATABASE_URL=sqlite:///absolute/path pointing to the same database"
         );
-        if let Some(hosted) = HostedStore::configured()? {
-            return Ok(Self::Hosted(hosted));
+        let url = std::env::var_os("RUA_CONFIGURATION_DATABASE_URL");
+        let namespace = std::env::var_os("RUA_CONFIGURATION_NAMESPACE");
+        if url.is_none() && namespace.is_none() {
+            return Ok(Database::configured()?.into());
         }
-        Ok(Self::BuiltIn(Database::configured()?))
+        ensure!(
+            std::env::var_os("RUA_DATABASE_URL").is_none(),
+            "RUA_DATABASE_URL cannot be combined with a configuration authority"
+        );
+        let url = url.context("Configuration namespace requires RUA_CONFIGURATION_DATABASE_URL")?;
+        let namespace = namespace
+            .and_then(|value| value.into_string().ok())
+            .filter(|value| !value.trim().is_empty())
+            .context("A configuration authority requires RUA_CONFIGURATION_NAMESPACE")?;
+        let pool = postgres::pool(
+            url.to_str().context("Invalid configuration database URL")?,
+            2,
+        )?;
+        Ok(Database::scoped_postgres(pool, namespace, PostgresScope::Inventory).into())
     }
 
-    pub(super) fn database(&self) -> Option<Database> {
-        match self {
-            Self::BuiltIn(database) => Some(database.clone()),
-            Self::Hosted(_) => None,
-        }
+    // INVARIANT: The inventory login has no general workspace privileges.
+    pub(super) fn workspace_database(&self) -> Option<Database> {
+        self.database
+            .namespace()
+            .is_none()
+            .then(|| self.database.clone())
     }
 
     pub(super) fn require_unmanaged(&self) -> Result<()> {
         let database = self
-            .database()
+            .workspace_database()
             .context("Set RUA_MANAGEMENT_TOKEN to serve managed inventory")?;
         let managed = database.read(|connection| {
             connection.query_row(
@@ -84,10 +105,11 @@ impl Store {
         group: &str,
         initial: &GroupConfiguration,
     ) -> Result<ConfigurationRevision> {
-        let Self::BuiltIn(database) = self else {
+        // WHY: Only a provisioning authority may create its initial group revision.
+        if self.database.namespace().is_some() {
             return self.read(group);
-        };
-        database.write(|connection| {
+        }
+        self.database.write(|connection| {
             let saved = match read_group(connection, group)? {
                 Some((saved, previous)) if &previous == initial => return Ok(saved),
                 Some((mut saved, previous)) => {
@@ -120,12 +142,8 @@ impl Store {
     }
 
     pub(super) fn read(&self, group: &str) -> Result<ConfigurationRevision> {
-        match self {
-            Self::BuiltIn(database) => {
-                database.read(|connection| current_revision(connection, group))
-            }
-            Self::Hosted(database) => validate_revision(group, database.read(group)?),
-        }
+        self.database
+            .read(|connection| current_revision(connection, group))
     }
 
     pub(super) fn commit(
@@ -136,19 +154,7 @@ impl Store {
         operator_proof: Option<&str>,
     ) -> Result<ConfigurationRevision> {
         target.validate().map_err(anyhow::Error::msg)?;
-        match self {
-            Self::BuiltIn(database) => update_revision(database, group, expected, |stored| {
-                if stored.configuration != *target {
-                    stored.revision = stored
-                        .revision
-                        .checked_add(1)
-                        .context("Revision overflow")?;
-                    stored.configuration = target.clone();
-                }
-                Ok(())
-            }),
-            Self::Hosted(database) => database.commit(group, expected, target, operator_proof),
-        }
+        self.update_revision(group, expected, operator_proof, Some(target))
     }
 
     pub(super) fn verify(
@@ -157,42 +163,68 @@ impl Store {
         expected: u64,
         operator_proof: Option<&str>,
     ) -> Result<ConfigurationRevision> {
-        match self {
-            Self::BuiltIn(database) => update_revision(database, group, expected, |stored| {
-                stored.verified_revision = Some(stored.revision);
-                stored.verified_configuration = Some(stored.configuration.clone());
-                Ok(())
-            }),
-            Self::Hosted(database) => database.verify(group, expected, operator_proof),
-        }
+        self.update_revision(group, expected, operator_proof, None)
+    }
+
+    fn update_revision(
+        &self,
+        group: &str,
+        expected: u64,
+        operator_proof: Option<&str>,
+        target: Option<&GroupConfiguration>,
+    ) -> Result<ConfigurationRevision> {
+        self.edit(operator_proof, |connection, approval| {
+            let mut current = current_revision(connection, group)?;
+            ensure!(current.revision == expected, ConfigurationDenial::Stale);
+            if let Some(approval) = approval {
+                let change = target.map_or(Change::VerifyGroup, Change::CommitGroup);
+                return validate_revision(
+                    group,
+                    approval.apply(connection, group, expected, change)?,
+                );
+            }
+            if let Some(configuration) = target {
+                if current.configuration == *configuration {
+                    return Ok(current);
+                }
+                current.revision = current
+                    .revision
+                    .checked_add(1)
+                    .context("Revision overflow")?;
+                current.configuration = configuration.clone();
+            } else {
+                if current.verified_revision == Some(current.revision) {
+                    return Ok(current);
+                }
+                current.verified_revision = Some(current.revision);
+                current.verified_configuration = Some(current.configuration.clone());
+            }
+            connection.execute(
+                "UPDATE rua_group_configurations SET revision_record = $1 WHERE controller_id = $2",
+                params![serde_json::to_string(&current)?, group],
+            )?;
+            Ok(current)
+        })
     }
 
     pub(super) fn list_cameras(&self) -> Result<Vec<CameraRevision>> {
-        match self {
-            Self::BuiltIn(database) => database.read(|connection| {
-                let mut cameras = connection.query_all(
-                    "SELECT camera_id, revision, record FROM rua_cameras
-                     JOIN rua_camera_revisions USING (camera_id, revision)",
-                    params![],
-                    |row| {
-                        camera_record(&row.get::<String>(0)?, row.get(1)?, &row.get::<String>(2)?)
-                    },
-                )?;
-                // INVARIANT: Sort identically under any database collation.
-                cameras.sort_by(|left, right| left.id.as_str().cmp(right.id.as_str()));
-                Ok(cameras)
-            }),
-            Self::Hosted(database) => database.list_cameras(),
-        }
+        self.database.read(|connection| {
+            let mut cameras = connection.query_all(
+                "SELECT camera_id, revision, record FROM rua_cameras
+                 JOIN rua_camera_revisions USING (camera_id, revision)",
+                params![],
+                |row| camera_record(&row.get::<String>(0)?, row.get(1)?, &row.get::<String>(2)?),
+            )?;
+            // INVARIANT: Sort identically under any database collation.
+            cameras.sort_by(|left, right| left.id.as_str().cmp(right.id.as_str()));
+            Ok(cameras)
+        })
     }
 
     pub(super) fn read_camera(&self, id: &CameraId) -> Result<CameraRevision> {
-        match self {
-            Self::BuiltIn(database) => database.read(|connection| {
-                current_camera(connection, id)?.with_context(|| format!("No camera {id}"))
-            }),
-            Self::Hosted(database) => database.read_camera(id),
-        }
+        self.database.read(|connection| {
+            current_camera(connection, id)?.with_context(|| format!("No camera {id}"))
+        })
     }
 
     pub(super) fn read_camera_revision(
@@ -200,22 +232,14 @@ impl Store {
         id: &CameraId,
         revision: u64,
     ) -> Result<CameraRevision> {
-        let stored = match self {
-            Self::BuiltIn(database) => database.read(|connection| {
-                let revision = i64::try_from(revision)?;
-                connection.query_row(
-                    "SELECT record FROM rua_camera_revisions WHERE camera_id = $1 AND revision = $2",
-                    params![id.as_str(), revision],
-                    |row| camera_record(id.as_str(), revision, &row.get::<String>(0)?),
-                )
-            })?,
-            Self::Hosted(database) => database.read_camera_revision(id, revision)?,
-        };
-        ensure!(
-            stored.id == *id && stored.revision == revision && revision > 0,
-            "Inconsistent revision for camera {id}"
-        );
-        Ok(stored)
+        self.database.read(|connection| {
+            let revision = i64::try_from(revision)?;
+            connection.query_row(
+                "SELECT record FROM rua_camera_revisions WHERE camera_id = $1 AND revision = $2",
+                params![id.as_str(), revision],
+                |row| camera_record(id.as_str(), revision, &row.get::<String>(0)?),
+            )
+        })
     }
 
     // INVARIANT: The registry holds the current names. Changing a name frees it
@@ -227,41 +251,43 @@ impl Store {
         camera: &CameraRecord,
         operator_proof: Option<&str>,
     ) -> Result<CameraRevision> {
-        match self {
-            Self::BuiltIn(database) => database.write(|connection| {
-                let current = current_camera(connection, id)?;
-                ensure!(
-                    current.as_ref().map_or(0, |stored| stored.revision) == expected,
-                    ConfigurationDenial::Stale
+        self.edit(operator_proof, |connection, approval| {
+            let current = current_camera(connection, id)?;
+            ensure!(
+                current.as_ref().map_or(0, |stored| stored.revision) == expected,
+                ConfigurationDenial::Stale
+            );
+            if let Some(approval) = approval {
+                return approval.apply(
+                    connection, id.as_str(), expected, Change::CommitCamera(camera),
                 );
-                if let Some(stored) = current && stored.camera == *camera {
-                    return Ok(stored);
-                }
-                let occupied = connection.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM rua_cameras WHERE name = $1 AND camera_id <> $2)",
-                    params![camera.name.as_str(), id.as_str()],
-                    |row| row.get::<bool>(0),
-                )?;
-                ensure!(!occupied, ConfigurationDenial::Occupied);
-                let next = CameraRevision {
-                    id: id.clone(),
-                    revision: expected.checked_add(1).context("Revision overflow")?,
-                    camera: camera.clone(),
-                };
-                let revision = i64::try_from(next.revision)?;
-                connection.execute(
-                    "INSERT INTO rua_camera_revisions (camera_id, revision, record) VALUES ($1, $2, $3)",
-                    params![id.as_str(), revision, serde_json::to_string(&next)?],
-                )?;
-                connection.execute(
-                    "INSERT INTO rua_cameras (camera_id, revision, name) VALUES ($1, $2, $3)
-                     ON CONFLICT (camera_id) DO UPDATE SET revision = excluded.revision, name = excluded.name",
-                    params![id.as_str(), revision, camera.name.as_str()],
-                )?;
-                Ok(next)
-            }),
-            Self::Hosted(database) => database.commit_camera(id, expected, camera, operator_proof),
-        }
+            }
+            if let Some(stored) = current && stored.camera == *camera {
+                return Ok(stored);
+            }
+            let occupied = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM rua_cameras WHERE name = $1 AND camera_id <> $2)",
+                params![camera.name.as_str(), id.as_str()],
+                |row| row.get::<bool>(0),
+            )?;
+            ensure!(!occupied, ConfigurationDenial::Occupied);
+            let next = CameraRevision {
+                id: id.clone(),
+                revision: expected.checked_add(1).context("Revision overflow")?,
+                camera: camera.clone(),
+            };
+            let revision = i64::try_from(next.revision)?;
+            connection.execute(
+                "INSERT INTO rua_camera_revisions (camera_id, revision, record) VALUES ($1, $2, $3)",
+                params![id.as_str(), revision, serde_json::to_string(&next)?],
+            )?;
+            connection.execute(
+                "INSERT INTO rua_cameras (camera_id, revision, name) VALUES ($1, $2, $3)
+                 ON CONFLICT (camera_id) DO UPDATE SET revision = excluded.revision, name = excluded.name",
+                params![id.as_str(), revision, camera.name.as_str()],
+            )?;
+            Ok(next)
+        })
     }
 }
 
@@ -300,9 +326,14 @@ fn read_group(
 }
 
 fn current_revision(connection: &Connection, group: &str) -> Result<ConfigurationRevision> {
-    let (saved, _) = read_group(connection, group)?
+    let saved = connection
+        .query_optional(
+            "SELECT revision_record FROM rua_group_configurations WHERE controller_id = $1",
+            params![group],
+            |row| Ok(serde_json::from_str(&row.get::<String>(0)?)?),
+        )?
         .with_context(|| format!("No configuration has been provisioned for {group}"))?;
-    Ok(saved)
+    validate_revision(group, saved)
 }
 
 fn validate_revision(group: &str, stored: ConfigurationRevision) -> Result<ConfigurationRevision> {
@@ -326,27 +357,6 @@ fn validate_revision(group: &str, stored: ConfigurationRevision) -> Result<Confi
         "Inconsistent configuration revision for group {group}"
     );
     Ok(stored)
-}
-
-fn update_revision(
-    database: &Database,
-    group: &str,
-    expected: u64,
-    change: impl FnOnce(&mut ConfigurationRevision) -> Result<()>,
-) -> Result<ConfigurationRevision> {
-    database.write(|connection| {
-        let mut current = current_revision(connection, group)?;
-        ensure!(current.revision == expected, ConfigurationDenial::Stale);
-        let previous = current.clone();
-        change(&mut current)?;
-        if current != previous {
-            connection.execute(
-                "UPDATE rua_group_configurations SET revision_record = $1 WHERE controller_id = $2",
-                params![serde_json::to_string(&current)?, group],
-            )?;
-        }
-        Ok(current)
-    })
 }
 
 fn reconcile_provisioning(
@@ -428,7 +438,7 @@ mod tests {
     use super::*;
 
     fn local_store(directory: &Path) -> Result<Store> {
-        Ok(Store::BuiltIn(Database::sqlite(
+        Ok(Store::from(Database::sqlite(
             &directory.join("rua.sqlite3"),
         )?))
     }

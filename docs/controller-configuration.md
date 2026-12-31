@@ -238,8 +238,8 @@ not change the desired ETag. Participant credentials cannot edit the group.
 
 For standard self-hosted PostgreSQL, follow
 [Choose the server database](install-from-source.md#choose-the-server-database).
-Only deployments implementing the database functions below need this
-integration. Provision each group in the hosted authority first.
+Only deployments with an external inventory and operator approval system
+need this integration. Provision each group in the authority first.
 Set `RUA_CONFIGURATION_DATABASE_URL` and `RUA_CONFIGURATION_NAMESPACE`
 on the server and leave `RUA_DATABASE_URL` unset. Keep
 `RUA_MANAGEMENT_TOKEN` private to the management origin and its gateway.
@@ -271,68 +271,48 @@ a database write returns HTTP 403.
 
 ### Database contract
 
-Provide these functions in the `rua_configuration` schema. Group operations return a
-JSONB [configuration revision](../contracts/src/server/configuration.rs).
+Expose the [configuration relations](../server/src/database/configuration.sql)
+in `rua_inventory`, scoped to one deployment. Read-only views work for
+controllers, groups and cameras. The authority provisions each initial group,
+so the server only reads `controller_id` and `revision_record` from
+`rua_group_configurations`. Keep retired controllers visible. The server
+derives the fleet generation by summing active and retired controller revisions.
+
+The server sets `rua.namespace` locally for each transaction and calls
+`rua_inventory.namespace()`. Check that the login owns this namespace.
+Apply the same protection to the views and writes independently of the
+setting. A mismatched login must fail even when the fleet is empty.
+
+For robot history, expose the current `workspace_robots(id, controller_id)`
+assignment, permit inserts into `rua_robot_records` and
+`rua_robot_corrections`, and allow the server to fill in missing composition
+or board information and retire a record. Preserve correction order.
+Implement `rua_inventory.lock_robot(controller text)` to serialize recording
+with external inventory changes until commit. Publish a new robot ID and
+retire aliases for the old composition in the same transaction.
+
+Provide the following operator functions in `rua_configuration`. Each returns
+the resulting JSONB [group](../contracts/src/server/configuration.rs),
+[controller](../contracts/src/server/controller_provisioning.rs) or
+[camera](../contracts/src/server/camera_registry.rs) revision.
 
 | Function | Arguments, in order |
 | --- | --- |
-| `list_controllers` | namespace text |
-| `read_controller` | namespace text, controller text |
 | `commit_controller` | namespace text, controller text, expected revision bigint, provisioning jsonb, `p_proof` text |
+| `confirm_controller` | namespace text, controller text, expected revision bigint, provisioning jsonb, `p_proof` text |
 | `retire_controller` | namespace text, controller text, expected revision bigint, `p_proof` text |
-| `read_group` | namespace text, group text |
 | `commit_group` | namespace text, group text, expected revision bigint, target jsonb, `p_proof` text |
 | `verify_group` | namespace text, group text, expected revision bigint, `p_proof` text |
-| `list_cameras` | namespace text |
-| `read_camera` | namespace text, camera ID text |
-| `read_camera_revision` | namespace text, camera ID text, revision bigint |
 | `commit_camera` | namespace text, camera ID text, expected revision bigint, camera jsonb, `p_proof` text |
-| `record_robot` | namespace text, controller text, composition jsonb, composition SHA-256 text |
-| `current_robot` | namespace text, controller text |
-| `read_robot` | namespace text, robot ID text |
-| `list_robot_records` | namespace text |
-| `record_robot_correction` | namespace text, recorded correction jsonb |
-| `list_robot_corrections` | namespace text |
 
-Controller reads and writes return a [provisioning revision](../contracts/src/server/controller_provisioning.rs)
-with `controller`, `revision`, `provisioning` and optional `retired_unix_millis`.
-An unknown controller reads as null. Creation expects revision zero.
-Retirement keeps the final provisioning and permanently reserves the ID.
-Return the generation and controller array together from `list_controllers`.
-Increment the namespace generation in the same transaction as each change.
-An identical write leaves both counters unchanged.
-
-The camera functions return a JSONB [camera revision](../contracts/src/server/camera_registry.rs),
-or an array of them for `list_cameras`. `read_camera` returns null for an
-unknown camera. `commit_camera` creates the camera when the expected revision
-is 0, and otherwise advances it by one. Keep every revision readable.
-
-`record_robot` returns the [robot record](../contracts/src/server/robot_registry.rs)
-for the controller's composition. Serialize calls for each namespace and
-controller, including the first call. If the composition matches the current
-record, return it unchanged. Keep the robot ID when filling in a missing
-composition or when the only change is identifying a previously unknown
-host board. For any other composition change, retire the current record
-and create a new robot ID in the same transaction. Returning to an earlier
-composition also creates a new ID.
-
-`current_robot` looks up the current record by controller. `read_robot`
-looks up a record by ID, including retired robots.
-Both lookups return null if there is no match. `list_robot_records` returns
-a JSONB array of all records, including retired robots.
-
-`record_robot_correction` appends the supplied `RecordedRobotCorrection` and
-returns it unchanged. `list_robot_corrections` returns a JSONB array of
-corrections in insertion order.
-
-Restrict the runtime role to its namespace and grant execution of these
-functions without direct table writes. For functions that require a proof,
-the server passes the credential by the argument name `p_proof`.
-The database must authenticate and consume the proof in the same
-transaction as the write. Bind it to the authenticated operator, group,
-operation and expected revision. Recheck
-current access, reject expired or replayed proofs and derive the audit
-identity from the verified grant. Never use the proof itself as the author.
+Keep protected tables private. The server passes the credential by the
+argument name `p_proof`. Consume it in the transaction even for an
+unchanged target. For an identical controller assignment, `confirm_controller`
+checks the submitted document and returns the locked record unchanged.
+Bind each proof to the authenticated operator, intended change and
+expected revision. Recheck current access, reject expired or replayed
+proofs and derive the audit identity from the verified grant. Never use the
+proof itself as the author.
 
 Compare revisions under a lock. Keep the revision unchanged for an identical
 target and advance it once for a new target. Verification records the exact
