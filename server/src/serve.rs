@@ -1,3 +1,4 @@
+mod archive;
 mod configuration;
 pub(crate) use configuration::controller_credential;
 
@@ -130,7 +131,11 @@ fn apply_camera_overrides(
 pub(crate) fn serve(
     arguments: ServeArguments,
     web: &WebSettings,
-    extensions: crate::ServerExtensions,
+    mut extensions: crate::ServerExtensions,
 ) -> anyhow::Result<()> {
+    if extensions.recording_archive.is_none() {
+        extensions.recording_archive =
+            archive::from_environment().context("Cannot configure RUA_RECORDING_ARCHIVE")?;
+    }
     configuration::serve(arguments, web, extensions)
 }

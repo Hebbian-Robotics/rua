@@ -111,6 +111,88 @@ async fn connect_client(client: &hebbian_rua::RuaClient) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn empty_server_command(directory: &Path) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"));
+    command
+        .current_dir(directory)
+        .env_clear()
+        .env("HOME", directory)
+        .env(
+            "HEBBIAN_PROFILE_DIRECTORY",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../robots"),
+        )
+        .args([
+            "serve",
+            "--configuration-directory",
+            "configurations",
+            "--http-address",
+            "127.0.0.1:0",
+            "--local-only-no-remote-cameras",
+        ])
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    command
+}
+
+#[tokio::test]
+async fn invalid_recording_archive_stops_an_empty_server_at_startup() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut command = empty_server_command(directory.path());
+    command.env("RUA_RECORDING_ARCHIVE", "s3://bucket/site/../other");
+    let output = tokio::time::timeout(Duration::from_secs(5), command.output()).await??;
+    assert!(!output.status.success());
+    assert!(String::from_utf8(output.stderr)?.contains("RUA_RECORDING_ARCHIVE"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn server_reads_a_recording_from_the_configured_s3_archive() -> anyhow::Result<()> {
+    use axum::http::header;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let bucket = axum::Router::new().route(
+        "/bucket/site/groups/retired/recordings/take/recording.mcap",
+        axum::routing::get(|| async {
+            (
+                [
+                    (header::LAST_MODIFIED, "Wed, 21 Oct 2015 07:28:00 GMT"),
+                    (header::ETAG, r#""take""#),
+                ],
+                "original recording",
+            )
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}", listener.local_addr()?);
+    let storage = tokio::spawn(axum::serve(listener, bucket).into_future());
+    let directory = tempfile::tempdir()?;
+    let token = uuid::Uuid::new_v4().to_string();
+    let mut server = empty_server_command(directory.path())
+        .env("RUA_MANAGEMENT_TOKEN", &token)
+        .env("RUA_HISTORY_NAMESPACE", "staging")
+        .env("RUA_RECORDING_ARCHIVE", "s3://bucket/site")
+        .env("AWS_ENDPOINT_URL_S3", endpoint)
+        .env("AWS_ALLOW_HTTP", "true")
+        .env("AWS_ACCESS_KEY_ID", "test")
+        .env("AWS_SECRET_ACCESS_KEY", "test")
+        .spawn()?;
+    let mut output = BufReader::new(server.stderr.take().unwrap()).lines();
+    let root = tls::wait_for_http_address(&mut output).await?;
+    let recording = reqwest::Client::new()
+        .get(format!(
+            "{root}/internal/recording-archives/staging/retired/take"
+        ))
+        .bearer_auth(token)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(recording.bytes().await?, "original recording");
+    server.kill().await?;
+    storage.abort();
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_empty_server_serves_health_and_respects_inventory_access() -> anyhow::Result<()> {
     use reqwest::StatusCode;
@@ -122,25 +204,7 @@ async fn an_empty_server_serves_health_and_respects_inventory_access() -> anyhow
         .build()?;
     for managed in [false, true] {
         let directory = tempfile::tempdir()?;
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"));
-        command
-            .current_dir(directory.path())
-            .env_clear()
-            .env("HOME", directory.path())
-            .env(
-                "HEBBIAN_PROFILE_DIRECTORY",
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../robots"),
-            )
-            .args([
-                "serve",
-                "--configuration-directory",
-                "configurations",
-                "--http-address",
-                "127.0.0.1:0",
-                "--local-only-no-remote-cameras",
-            ])
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true);
+        let mut command = empty_server_command(directory.path());
         if managed {
             command
                 .env("RUA_MANAGEMENT_TOKEN", uuid::Uuid::new_v4().to_string())

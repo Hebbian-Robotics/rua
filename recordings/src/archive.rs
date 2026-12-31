@@ -298,18 +298,37 @@ pub fn archive_read_stream(
     }))
 }
 
-impl RecordingArchive {
-    pub fn new(store: Arc<dyn ObjectStore>, namespace: &str) -> Result<Self, Error> {
-        if namespace.is_empty() || !namespace.split('/').all(valid_segment) {
+#[derive(Clone)]
+pub struct ArchiveNamespace(ObjectPath);
+
+impl ArchiveNamespace {
+    pub fn parse(namespace: &str) -> Result<Self, Error> {
+        namespace
+            .split('/')
+            .try_fold(Self(ObjectPath::ROOT), Self::join)
+    }
+
+    pub fn join(self, segment: &str) -> Result<Self, Error> {
+        if !valid_segment(segment) {
             return Err(Error::InvalidArchiveLocation);
         }
-        Ok(Self {
+        Ok(Self(self.0.join(segment)))
+    }
+
+    pub fn open(self, store: Arc<dyn ObjectStore>) -> RecordingArchive {
+        RecordingArchive {
             store,
             observer: None,
-            prefix: ObjectPath::from_iter(namespace.split('/')),
+            prefix: self.0,
             listing: Arc::default(),
             trace_listing: Arc::default(),
-        })
+        }
+    }
+}
+
+impl RecordingArchive {
+    pub fn new(store: Arc<dyn ObjectStore>, namespace: &str) -> Result<Self, Error> {
+        Ok(ArchiveNamespace::parse(namespace)?.open(store))
     }
 
     #[must_use]
