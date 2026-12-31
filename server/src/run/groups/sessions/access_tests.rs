@@ -1,21 +1,9 @@
-#![expect(
-    clippy::unreachable,
-    reason = "Session access uses only one catalog method"
-)]
-
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 
 use async_trait::async_trait;
-use hebbian_contracts::{
-    AssignWorkspaceControlGroupRequest, ControllerDescriptor, SessionEndReason,
-    UpdateWorkspaceMemberRequest,
-};
+use hebbian_contracts::SessionEndReason;
 use hebbian_rua_server::web::TelemetrySource;
-use hebbian_rua_server::workspace_catalog::{
-    AccountTokenStore, Actor, CatalogView, CatalogWrite, ViewerGrantJournal, WorkspaceCatalog,
-};
-use uuid::Uuid;
 
 use super::*;
 
@@ -38,69 +26,15 @@ impl OpeningHours {
 }
 
 #[async_trait]
-impl WorkspaceCatalog for OpeningHours {
+impl RobotAccessPolicy for OpeningHours {
     async fn robot_access(&self, _workspace: &str) -> anyhow::Result<RobotAccess> {
         let answer = *self.0.lock().unwrap();
         match answer {
             Answer::Allowed => Ok(RobotAccess::Allowed),
             Answer::Refused => Ok(RobotAccess::Refused(CLOSED.into())),
-            Answer::Failed => anyhow::bail!("Catalog offline"),
+            Answer::Failed => anyhow::bail!("Opening hours unavailable"),
             Answer::Never => std::future::pending().await,
         }
-    }
-
-    fn can_create(&self, _: &Actor) -> bool {
-        unreachable!()
-    }
-
-    fn can_assign(&self, _: &Actor) -> bool {
-        unreachable!()
-    }
-
-    async fn view(&self, _: &Actor, _: &[ControllerDescriptor]) -> anyhow::Result<CatalogView> {
-        unreachable!()
-    }
-
-    async fn set_alias(
-        &self,
-        _: &Actor,
-        _: Uuid,
-        _: Uuid,
-        _: &str,
-        _: &[ControllerDescriptor],
-    ) -> CatalogWrite {
-        unreachable!()
-    }
-
-    async fn change_member_as(
-        &self,
-        _: &Actor,
-        _: Uuid,
-        _: UpdateWorkspaceMemberRequest,
-    ) -> CatalogWrite {
-        unreachable!()
-    }
-
-    async fn create_workspace_as(&self, _: &Actor, _: &str) -> CatalogWrite<Uuid> {
-        unreachable!()
-    }
-
-    async fn assign_control_group_as(
-        &self,
-        _: &Actor,
-        _: Uuid,
-        _: AssignWorkspaceControlGroupRequest,
-        _: &[ControllerDescriptor],
-    ) -> CatalogWrite {
-        unreachable!()
-    }
-
-    fn account_tokens(&self) -> Arc<dyn AccountTokenStore> {
-        unreachable!()
-    }
-
-    fn viewer_grants(&self) -> anyhow::Result<Arc<dyn ViewerGrantJournal>> {
-        unreachable!()
     }
 }
 
@@ -137,7 +71,7 @@ impl Lab {
         let caller = SessionCaller {
             workspace_id: "lab".into(),
             account: None,
-            catalog: self.hours.clone(),
+            policy: self.hours.clone(),
         };
         let connection = self
             .service
@@ -157,7 +91,7 @@ impl Lab {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_session_starts_only_once_the_catalog_allows_it() {
+async fn a_session_starts_only_once_the_policy_allows_it() {
     let lab = Lab::new(Answer::Refused);
     assert_eq!(lab.connect().await.err().as_deref(), Some(CLOSED));
     for unanswered in [Answer::Failed, Answer::Never] {

@@ -4,7 +4,6 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, ensure};
-use async_trait::async_trait;
 use hebbian_rua_core::postgres::AdvisoryLock;
 use server_access::Credentials;
 use sqlx_core::{connection::Connection as _, query_scalar::query_scalar};
@@ -13,7 +12,6 @@ use tokio::runtime::Handle;
 
 use super::{SHARED_VIEWER_JOIN_WINDOW, revoke_shared_viewer};
 use crate::database::{Database, params, postgres};
-use crate::workspace_catalog::ViewerGrantJournal;
 
 static LOOKUPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
@@ -82,7 +80,7 @@ impl RoomRecovery {
 }
 
 pub struct SharedCameraJournal {
-    grants: Arc<dyn ViewerGrantJournal>,
+    grants: Arc<ViewerGrants>,
     credentials: Credentials,
     join_deadline: tokio::time::Instant,
     rooms: Mutex<BTreeSet<String>>,
@@ -91,9 +89,9 @@ pub struct SharedCameraJournal {
 impl SharedCameraJournal {
     // INVARIANT: Recovery owns only the grants pending at startup. They are read
     // before any new grant is recorded, so a new viewer is never revoked by it.
-    pub async fn recover(
+    pub(crate) async fn recover(
         runtime: &Handle,
-        grants: Arc<dyn ViewerGrantJournal>,
+        grants: Arc<ViewerGrants>,
         credentials: Credentials,
     ) -> Result<Arc<Self>> {
         let pending = grants.pending().await?;
@@ -282,12 +280,12 @@ impl JournalLock {
     }
 }
 
-pub(crate) struct LocalViewerGrants {
+pub(crate) struct ViewerGrants {
     database: Database,
     lock: Arc<JournalLock>,
 }
 
-impl LocalViewerGrants {
+impl ViewerGrants {
     #[cfg(test)]
     pub(super) fn open(workspace_database: &std::path::Path) -> Result<Self> {
         Self::from_database(Database::sqlite(workspace_database)?)
@@ -310,11 +308,8 @@ impl LocalViewerGrants {
         })
         .await?
     }
-}
 
-#[async_trait]
-impl ViewerGrantJournal for LocalViewerGrants {
-    async fn pending(&self) -> Result<Vec<(String, BTreeSet<String>)>> {
+    pub(super) async fn pending(&self) -> Result<Vec<(String, BTreeSet<String>)>> {
         self.run(|database| {
             let rooms = database.read(|connection| {
                 connection.query_all(
@@ -332,7 +327,7 @@ impl ViewerGrantJournal for LocalViewerGrants {
         .await
     }
 
-    async fn record(&self, identity: String, rooms: BTreeSet<String>) -> Result<()> {
+    pub(super) async fn record(&self, identity: String, rooms: BTreeSet<String>) -> Result<()> {
         self.run(move |database| {
             database.write(|connection| {
                 for room in rooms {
@@ -348,7 +343,7 @@ impl ViewerGrantJournal for LocalViewerGrants {
         .await
     }
 
-    async fn finish(&self, identity: String) -> Result<()> {
+    pub(super) async fn finish(&self, identity: String) -> Result<()> {
         self.run(move |database| {
             database.write(|connection| {
                 connection.execute(

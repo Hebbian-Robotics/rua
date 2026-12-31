@@ -1154,10 +1154,10 @@ pub(super) fn mount(
     let access =
         workspaces::Access::from_environment(address, workspace_identity, allow_unauthenticated)?;
     let enrollment = management.and_then(|store| store.enrollment());
-    let workspace_stores = workspaces::configured_catalog(&access, workspace_catalog, database)?;
+    let catalog = workspaces::configured_catalog(&access, workspace_catalog, database)?;
     let camera_journal = match &access {
         workspaces::Access::SharedIdentity(_) => {
-            recover_shared_camera_journal(runtime, capabilities, &workspace_stores)?
+            recover_shared_camera_journal(runtime, capabilities, &catalog)?
         }
         workspaces::Access::Operator(_) => None,
     };
@@ -1195,7 +1195,7 @@ pub(super) fn mount(
         .merge(workspaces::routes(
             Directory(fleet),
             access,
-            workspace_stores,
+            catalog,
             camera_journal,
             client_version::minimum()?,
             enrollment,
@@ -1207,7 +1207,7 @@ pub(super) fn mount(
 fn recover_shared_camera_journal(
     runtime: &Handle,
     capabilities: &web::MediaCapabilities,
-    stores: &workspaces::WorkspaceStores,
+    catalog: &crate::database::Database,
 ) -> Result<Option<Arc<web::SharedCameraJournal>>> {
     let web::MediaCapabilities::LiveKit { credentials, .. } = capabilities else {
         return Ok(None);
@@ -1218,7 +1218,7 @@ fn recover_shared_camera_journal(
     runtime
         .block_on(web::SharedCameraJournal::recover(
             runtime,
-            stores.catalog.viewer_grants()?,
+            Arc::new(web::ViewerGrants::from_database(catalog.clone())?),
             credentials.clone(),
         ))
         .map(Some)

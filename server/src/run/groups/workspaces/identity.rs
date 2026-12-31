@@ -355,7 +355,7 @@ impl Provider {
         }
     }
 
-    async fn identify(&self, token: &str, client_id: &str) -> Result<Option<Actor>> {
+    async fn identify(&self, token: &str) -> Result<Option<Actor>> {
         let (url, verifier_client, secret) = match &self.verifier {
             Verifier::Introspection {
                 url,
@@ -373,19 +373,11 @@ impl Provider {
                 return Ok(candidate
                     .verify(self.client.get(url.clone()), "sub")
                     .await?
-                    .filter(|claims| claims.client_id.as_deref() == Some(client_id))
+                    .filter(|claims| claims.client_id.as_deref() == Some(&self.cli_client_id))
                     .map(|claims| self.account_actor(claims.subject, claims.expires_at)));
             }
             Verifier::Extension(verifier) => {
-                let credential_identity = verifier
-                    .verify(
-                        &self.client,
-                        token,
-                        client_id,
-                        client_id == self.cli_client_id,
-                    )
-                    .await?;
-                let Some(identity) = credential_identity else {
+                let Some(identity) = verifier.verify(&self.client, token).await? else {
                     return Ok(None);
                 };
                 let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
@@ -422,7 +414,7 @@ impl Provider {
         };
         if !status.active
             || status.iss.as_deref() != Some(&self.issuer)
-            || status.client_id.as_deref() != Some(client_id)
+            || status.client_id.as_deref() != Some(&self.cli_client_id)
             || !status.aud.is_some_and(|aud| aud.includes(&self.audience))
             || expires_at <= current_time
             || !status
@@ -576,20 +568,17 @@ impl Provider {
         workspaces: Option<&Workspaces>,
     ) -> std::result::Result<Option<Actor>, Response> {
         if !tokens::is_api_token(token) {
-            return self
-                .identify(token, &self.cli_client_id)
-                .await
-                .map_err(|_| {
-                    participant_error(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "Identity provider is unavailable",
-                    )
-                });
+            return self.identify(token).await.map_err(|_| {
+                participant_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Identity provider is unavailable",
+                )
+            });
         }
         let Some((workspaces, digest)) = workspaces.zip(self.token_issuer.digest(token)) else {
             return Ok(None);
         };
-        tokens::identify(workspaces.tokens.as_ref(), digest)
+        tokens::identify(&workspaces.catalog, digest)
             .await
             .map_err(|error| {
                 tracing::error!(%error, "Could not identify account API token");
@@ -736,11 +725,8 @@ mod tests {
             &self,
             _client: &Client,
             token: &str,
-            client_id: &str,
-            _allow_account_session: bool,
         ) -> Result<Option<crate::workspace_catalog::VerifiedWorkspaceIdentity>> {
             tokio::task::yield_now().await;
-            ensure!(client_id == "native-cli");
             let attempt = self.0.fetch_add(1, Ordering::Relaxed);
             let (subject, expires_at) = match token {
                 credential if credential.starts_with("participant-") => (credential, u64::MAX),
@@ -770,6 +756,7 @@ mod tests {
         configuration: &IdentityVerifierConfiguration<'_>,
     ) -> Result<Arc<dyn WorkspaceIdentityVerifier>> {
         ensure!(configuration.name == "test-provider");
+        ensure!(configuration.cli_client_id == "native-cli");
         ensure!(configuration.audience == "workspace");
         ensure!(configuration.issuer == "https://id.example");
         ensure!(configuration.options["project"] == "fixture");
@@ -857,8 +844,7 @@ mod tests {
             }),
         );
         let fixture = tokio::spawn(async move { axum::serve(listener, router).await });
-        let identify =
-            async |credential: String| provider.identify(&credential, "native-cli").await;
+        let identify = async |credential: String| provider.identify(&credential).await;
         assert!(matches!(
             identify(valid).await?,
             Some(Actor::Account { operator: true, .. })
