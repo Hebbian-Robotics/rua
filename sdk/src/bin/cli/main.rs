@@ -131,6 +131,15 @@ async fn run_command(matches: &mut clap::ArgMatches) -> ExitCode {
     {
         return hosted::clear_selection();
     }
+    // WHY: Hosted commands resolve their own API origin or recover from broken saved sign-ins.
+    if let Some(exit_code) = run_hosted_command(matches).await {
+        return exit_code;
+    }
+    if let Some(version) = matches.subcommand_matches("version")
+        && !version::needs_server(version)
+    {
+        return version::run_local(version);
+    }
     let target = match target::Target::resolve(
         matches.get_one::<String>("api_url").map(String::as_str),
         matches.get_one::<String>("robot").map(String::as_str),
@@ -158,9 +167,6 @@ async fn run_command(matches: &mut clap::ArgMatches) -> ExitCode {
     }
     if let Some(selection) = matches.subcommand_matches("select") {
         return hosted::run_select(selection, &target).await;
-    }
-    if let Some(exit_code) = run_hosted_command(matches).await {
-        return exit_code;
     }
     let cli = Cli::from_arg_matches_mut(matches).unwrap_or_else(|error| error.exit());
     if let Some(control_group) = duplicate_expected_revision(&cli.expected_revision) {

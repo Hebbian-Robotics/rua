@@ -41,6 +41,19 @@ pub(super) fn command() -> Command {
         )
 }
 
+pub(super) fn needs_server(arguments: &ArgMatches) -> bool {
+    arguments.get_flag("check-server") || arguments.get_flag("server-only")
+}
+
+pub(super) fn run_local(arguments: &ArgMatches) -> ExitCode {
+    if arguments.get_flag("json") {
+        println!("{}", local_build(CLI_BUILD_COMMIT));
+    } else {
+        println!("rua {}", CLI_VERSION.as_str());
+    }
+    ExitCode::SUCCESS
+}
+
 pub(super) async fn run(arguments: &ArgMatches, server_url: &str) -> ExitCode {
     let print_json = arguments.get_flag("json");
     let mode = if arguments.get_flag("check-server") {
@@ -50,12 +63,7 @@ pub(super) async fn run(arguments: &ArgMatches, server_url: &str) -> ExitCode {
     } else if arguments.get_flag("server-only") {
         ServerVersionMode::ServerOnly
     } else {
-        if print_json {
-            println!("{}", local_build(CLI_BUILD_COMMIT));
-        } else {
-            println!("rua {}", CLI_VERSION.as_str());
-        }
-        return ExitCode::SUCCESS;
+        return run_local(arguments);
     };
 
     match server_version_output(server_url, mode, print_json).await {
