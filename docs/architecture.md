@@ -68,7 +68,7 @@ customize access through these policies.
   transactions, identifies the caller and determines which robots and
   control groups they can access. The policy checks current permissions
   for each route and enforces access on writes.
-- [`InventoryPolicy`](controller-configuration.md#integrate-an-external-inventory)
+- [`InventoryPolicy`](controller-configuration.md#connect-your-inventory-and-workspace-catalog)
   authorizes enrollment, locks hardware assignments and approves configuration
   changes in the server's transaction.
 

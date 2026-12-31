@@ -234,15 +234,14 @@ strong ETag for the desired revision. Use it in `If-Match` on mutations.
 A stale edit yields HTTP 412. Feedback, verification and camera updates do
 not change the desired ETag. Participant credentials cannot edit the group.
 
-## Integrate an external inventory
+## Connect your inventory and workspace catalog
 
 The [built-in server database](install-from-source.md#choose-the-server-database)
 supports SQLite and PostgreSQL. If your service manages hardware assignments
-and operator approvals, its launcher can supply a factory through
-`ServerExtensions::inventory`. Return a
-[`PostgresInventory`](../server/src/inventory.rs) with a connection pool and
-an `InventoryPolicy`. Supply the matching catalog through
-`ServerExtensions::workspace_catalog` and leave `RUA_DATABASE_URL` unset.
+and operator approvals, set [`ServerExtensions::workspace_storage`](../server/src/entrypoint.rs)
+to a `WorkspaceStorage`. Use `catalog` to open the workspace catalog and
+`inventory` to return a [`PostgresInventory`](../server/src/inventory.rs)
+with a connection pool and an `InventoryPolicy`. Leave `RUA_DATABASE_URL` unset.
 
 The server opens the transaction. Use the supplied connection for each check
 and write so permissions and assignments stay valid through commit.

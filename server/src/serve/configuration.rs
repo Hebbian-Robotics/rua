@@ -229,7 +229,7 @@ fn enrollment_store(
     let inventory = store.context("Robot enrollment requires a controller inventory")?;
     let managed = inventory.database.inventory_policy().is_some();
     ensure!(
-        managed == extensions.workspace_catalog.is_some(),
+        managed == extensions.workspace_storage.is_some(),
         "Robot enrollment requires matching inventory and workspace catalog"
     );
     if managed {

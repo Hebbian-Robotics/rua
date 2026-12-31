@@ -52,17 +52,12 @@ impl Store {
                 "Unsupported storage setting {setting}"
             );
         }
-        if let Some(open) = extensions.inventory
-            && let Some(inventory) = open()?
+        if let Some(storage) = extensions.workspace_storage
+            && let Some(inventory) = (storage.inventory)()?
         {
-            // INVARIANT: An external fleet must never inherit local workspace grants.
-            ensure!(
-                extensions.workspace_catalog.is_some(),
-                "An external inventory requires a workspace catalog extension"
-            );
             ensure!(
                 std::env::var_os("RUA_DATABASE_URL").is_none(),
-                "RUA_DATABASE_URL cannot be combined with an external inventory"
+                "Unset RUA_DATABASE_URL when supplying your own inventory"
             );
             return Ok(Database::scoped_postgres(
                 inventory.pool,
@@ -73,7 +68,7 @@ impl Store {
         ensure!(
             std::env::var_os("RUA_CONFIGURATION_DATABASE_URL").is_none()
                 && std::env::var_os("RUA_CONFIGURATION_NAMESPACE").is_none(),
-            "This server launcher requires an inventory extension for an external configuration authority"
+            "RUA_CONFIGURATION_DATABASE_URL and RUA_CONFIGURATION_NAMESPACE require an inventory extension"
         );
         Ok(Database::configured()?.into())
     }
