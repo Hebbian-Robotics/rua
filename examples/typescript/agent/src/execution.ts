@@ -256,7 +256,7 @@ export async function saveToolResults(
         cameras: Object.fromEntries(
           Object.entries(result.cameras ?? {}).map(([name, jpeg]) => [
             name,
-            Buffer.from(jpeg).toString("base64"),
+            jpeg.toBase64(),
           ]),
         ),
       },

@@ -1,6 +1,6 @@
-version = "0.1.9"
-source_revision = "171a817de0a055690448b7af300d26b701b0c420"
+version = "0.1.10"
+source_revision = "b3b5d7bc82def838e6a2f768dbea971a6147cdd0"
 
 [archives]
-"so101-linux-x64.tar.gz" = "8a97233a0ed8408f6340412b1a2a0784f57cd12606160cd9a7e956f00fdc2b9d"
-"so101-macos-arm64.tar.gz" = "9d30125a1192c0acdcb28278d4e9b57443b9529ea8cec7c80c1f065136f5287c"
+"so101-linux-x64.tar.gz" = "9c58d61ade3e80a24847e7dcadf07ddf677cfed19a566a9f5abd98c7f4824be0"
+"so101-macos-arm64.tar.gz" = "b86bee1b29b58edb6dc6e4fdb483b939776caaa5b4ef01b5f8b8584185733dc2"

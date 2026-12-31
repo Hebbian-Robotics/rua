@@ -9,10 +9,7 @@ import {
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { commandRecord } from "../../../../typescript-client/tests/server-fakes.js";
 import { drive, type LoopConfig } from "../src/loop.js";
-import {
-  GeminiInteractionError,
-  OpenAIResponseError,
-} from "../src/providers/errors.js";
+import { ProviderResponseError } from "../src/providers/errors.js";
 import type { ToolSpec } from "../src/providers/types.js";
 import {
   type Received,
@@ -817,11 +814,16 @@ test("a refusal ends the run with the provider named", async () => {
   expect(span?.status.message).toBe("The model declined the task");
 });
 
-test.each([
-  new OpenAIResponseError("OpenAI response failed"),
-  new GeminiInteractionError("Gemini interaction failed"),
-])("a provider error ends the agent task", async (providerError) => {
+test("a provider error ends the task and counts the failed response", async () => {
+  const providerError = new ProviderResponseError(
+    "Claude response failed schema enforcement",
+    turn().usage,
+  );
   const { result } = await runLoop([providerError]);
+  expect(server.commands).toHaveLength(0);
+  expect(server.eventsOfType("run_finished")[0]).toMatchObject({
+    usage: { turns: 1, input_tokens: 10, output_tokens: 5 },
+  });
   expect(result).toBe(
     `Model provider error; loop stopped: ${providerError.message}`,
   );

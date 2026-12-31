@@ -22,7 +22,8 @@ from RUA after it reports healthy disabled feedback.
 
 ## Build and flash
 
-Install the ESP Rust toolchain based on Rust 1.98 or newer, ESP-IDF 5.5, `ldproxy`, `protoc`, and `espflash`.
+Install the [latest ESP Rust toolchain](https://github.com/esp-rs/rust-build/releases/latest),
+ESP-IDF 5.5, `ldproxy`, `protoc`, and `espflash`.
 Export the ESP-IDF environment so `xtensa-esp32s3-elf-gcc` is on the path.
 Build from this directory and flash with the app and data partition table.
 

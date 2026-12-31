@@ -1,9 +1,8 @@
 import { GoogleGenAI, type Interactions } from "@google/genai";
 import type { RobotToolResult } from "hebbian-rua";
-import { GeminiInteractionError } from "./errors.js";
+import { ProviderResponseError } from "./errors.js";
 import {
   type ConversationSettings,
-  encodedJpeg,
   type ModelConversation,
   type ModelRefusal,
   type ModelTurn,
@@ -45,8 +44,9 @@ export function geminiTurn(
       response.status !== "requires_action") ||
     !response.id
   )
-    throw new GeminiInteractionError(
+    throw new ProviderResponseError(
       `Gemini interaction failed: ${response.status}: ${JSON.stringify(response.errors ?? response.usage)}`,
+      usage,
     );
   const toolCalls = [];
   const reasoningSummaries: string[] = [];
@@ -74,7 +74,7 @@ function observationInput(observation: Observation) {
         {
           type: "image",
           mime_type: "image/jpeg",
-          data: encodedJpeg(jpeg),
+          data: jpeg.toBase64(),
         } as const,
       ]),
       { type: "text", text: observation.text } as const,

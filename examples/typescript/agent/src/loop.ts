@@ -25,7 +25,7 @@ import {
   type RevisedObservation,
   reuseBatchObservation,
 } from "./observation.js";
-import { isProviderError } from "./providers/errors.js";
+import { isProviderError, ProviderResponseError } from "./providers/errors.js";
 import { startConversation } from "./providers/index.js";
 import {
   type ConversationSettings,
@@ -388,6 +388,8 @@ async function runLoop(
       throw new RunCancelledError();
     }
     if (!isProviderError(error)) throw error;
+    if (error instanceof ProviderResponseError && error.usage)
+      usage.turns.push(error.usage);
     // ROBOT-SAFETY: Cancel only jobs submitted by the failing agent.
     await environment.task.cancelJobs();
     ending = incompleteEnding(

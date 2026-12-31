@@ -2,7 +2,6 @@
 name = "hebbian-rua-compiler"
 version = "0.3.1"
 edition = "2024"
-rust-version.workspace = true
 license = "MIT"
 description = "Validate robot jobs against arm targets and lower them into typed execution plans."
 publish = false
