@@ -1,4 +1,3 @@
-use hebbian_contracts::RobotId;
 mod access;
 mod catalog;
 mod enrollment;
@@ -22,7 +21,7 @@ use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use crate::database::{Connection, Database as WorkspaceDatabase, params};
+use crate::database::{Connection, Database as WorkspaceDatabase};
 use anyhow::Result;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
 use axum::http::{StatusCode, header, uri::Authority};
@@ -34,8 +33,7 @@ use hebbian_contracts::{
     AssignWorkspaceControlGroupRequest, AssignWorkspaceControlGroupResponse, ControllerDescriptor,
     CreateWorkspaceRequest, CreateWorkspaceResponse, MembershipChange,
     UpdateWorkspaceMemberRequest, WorkspaceAssignments, WorkspaceControlGroup,
-    WorkspaceControlGroups, WorkspaceMembership, WorkspaceMemberships, WorkspaceRole,
-    WorkspaceSummary,
+    WorkspaceControlGroups, WorkspaceMemberships,
 };
 use uuid::Uuid;
 
@@ -195,26 +193,6 @@ pub(super) struct WorkspaceStores {
     pub(super) catalog: Arc<dyn WorkspaceCatalog>,
     tokens: Arc<dyn AccountTokenStore>,
     pub(super) builtin_database: Option<WorkspaceDatabase>,
-}
-
-// WHY: A controller's first persistent record adopts the ID minted by the
-// built-in catalog, so aliases and bookmarks survive.
-#[derive(Clone)]
-pub(super) struct Adoption(pub(super) Option<WorkspaceDatabase>);
-
-impl Adoption {
-    pub(super) fn existing_robot_id(&self, controller: &str) -> Result<Option<RobotId>> {
-        let Some(database) = &self.0 else {
-            return Ok(None);
-        };
-        database.read(|connection| {
-            connection.query_optional(
-                "SELECT id FROM workspace_robots WHERE controller_id = $1",
-                params![controller],
-                |row| RobotId::try_from(row.get::<String>(0)?).map_err(anyhow::Error::msg),
-            )
-        })
-    }
 }
 
 #[derive(Clone)]
@@ -410,58 +388,11 @@ async fn read_database<T: Send + 'static>(
     tokio::task::spawn_blocking(move || database.read(operation)).await?
 }
 
-async fn write_catalog<T: Send + 'static>(
-    database: WorkspaceDatabase,
-    operation: impl FnOnce(&Connection) -> Result<CatalogWrite<T>> + Send + 'static,
-) -> CatalogWrite<T> {
-    run_database_operation(database, operation)
-        .await
-        .unwrap_or_else(|error| {
-            tracing::error!(%error, "Workspace database operation failed");
-            Err(CatalogWriteError::Unavailable)
-        })
-}
-
 async fn run_database_operation<T: Send + 'static>(
     database: WorkspaceDatabase,
     operation: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
 ) -> Result<T> {
     tokio::task::spawn_blocking(move || database.write(operation)).await?
-}
-
-fn read_workspaces(database: &Connection) -> Result<Vec<WorkspaceSummary>> {
-    database.query_all(
-        "SELECT id, name FROM workspaces ORDER BY name, id",
-        params![],
-        |row| {
-            Ok(WorkspaceSummary {
-                id: row.get(0)?,
-                name: row.get(1)?,
-            })
-        },
-    )
-}
-
-fn account_memberships(
-    database: &Connection,
-    actor: &Actor,
-) -> Result<BTreeMap<String, WorkspaceRole>> {
-    let Some((issuer, subject)) = actor.principal().filter(|_| !actor.is_operator()) else {
-        return Ok(BTreeMap::new());
-    };
-    let memberships = database.query_all(
-        "SELECT workspace_id, role FROM workspace_memberships WHERE issuer = $1 AND subject = $2",
-        params![issuer, subject],
-        |row| {
-            let role = if row.get::<String>(1)? == "admin" {
-                WorkspaceRole::Admin
-            } else {
-                WorkspaceRole::Member
-            };
-            Ok((row.get(0)?, role))
-        },
-    )?;
-    Ok(memberships.into_iter().collect())
 }
 
 async fn update_member(
@@ -494,21 +425,6 @@ async fn change_member(
         .await
         .map(|()| StatusCode::NO_CONTENT)
         .into_response()
-}
-
-fn visible_workspaces(database: &Connection, actor: &Actor) -> Result<Vec<WorkspaceMembership>> {
-    let memberships = account_memberships(database, actor)?;
-    Ok(read_workspaces(database)?
-        .into_iter()
-        .filter_map(|workspace| {
-            let role = if actor.is_operator() {
-                WorkspaceRole::Admin
-            } else {
-                *memberships.get(&workspace.id)?
-            };
-            Some(WorkspaceMembership { role, workspace })
-        })
-        .collect())
 }
 
 #[tracing::instrument(
@@ -585,39 +501,6 @@ async fn create_workspace(
             )
         })
         .into_response()
-}
-
-fn read_assignments(
-    database: &Connection,
-    controllers: &[ControllerDescriptor],
-) -> Result<Vec<CatalogControlGroup>> {
-    let assignments: BTreeMap<String, String> = database
-        .query_all(
-            "SELECT arm_id, workspace_id FROM arm_assignments",
-            params![],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?
-        .into_iter()
-        .collect();
-    let default = DEFAULT_WORKSPACE.to_string();
-    Ok(controllers
-        .iter()
-        .flat_map(|controller| {
-            controller
-                .control_group_ids
-                .iter()
-                .map(|control_group_id| CatalogControlGroup {
-                    id: control_group_id.clone(),
-                    name: control_group_id.clone(),
-                    controller_id: controller.id.clone(),
-                    workspace_id: assignments
-                        .get(control_group_id)
-                        .unwrap_or(&default)
-                        .clone(),
-                    server_control_group: control_group_id.clone(),
-                })
-        })
-        .collect())
 }
 
 fn catalog_failure(error: &anyhow::Error) -> Response {

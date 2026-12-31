@@ -34,7 +34,7 @@ pub(super) struct Group {
     provisioned: ControllerDescriptor,
     membership: crate::web::Membership,
     robot: std::sync::Mutex<Option<hebbian_contracts::RobotRecord>>,
-    recording: std::sync::Mutex<RobotRecording>,
+    installed_composition: std::sync::Mutex<Option<hebbian_contracts::Composition>>,
     cameras_deferred: AtomicBool,
     reported_board: Option<tokio::sync::watch::Receiver<Option<hebbian_contracts::BoardSerial>>>,
     pub(super) current: RwLock<Option<Installed>>,
@@ -48,11 +48,6 @@ pub(super) struct Group {
     capabilities: web::MediaCapabilities,
     history: Option<super::ServerHistory>,
     recording_archive: Option<crate::RecordingArchiveFactory>,
-}
-
-struct RobotRecording {
-    installed: Option<hebbian_contracts::Composition>,
-    adopt: Option<hebbian_contracts::RobotId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -517,15 +512,15 @@ impl Group {
     // INVARIANT: Installs and board reports record under one lock, always from
     // the latest installed composition, so neither restores an older setup.
     fn record_robot(&self, installed: Option<hebbian_contracts::Composition>) {
-        let mut recording = self
-            .recording
+        let mut installed_composition = self
+            .installed_composition
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if installed.is_some() {
-            recording.installed = installed;
+            *installed_composition = installed;
         }
         let (Some((store, id)), Some(mut composition)) =
-            (&self.source, recording.installed.clone())
+            (&self.source, installed_composition.clone())
         else {
             return;
         };
@@ -539,10 +534,8 @@ impl Group {
         {
             composition.host = hebbian_contracts::HostIdentity::Board { serial };
         }
-        match store.record_robot(id, &composition, recording.adopt.as_ref()) {
+        match store.record_robot(id, &composition) {
             Ok(robot) => {
-                // INVARIANT: The catalog ID is offered until the first record exists.
-                recording.adopt = None;
                 *self
                     .robot
                     .lock()
@@ -1021,7 +1014,6 @@ pub(super) struct ControllerLifecycleManager {
     require_controller_membership: bool,
     history: Option<super::ServerHistory>,
     recording_archive: Option<crate::RecordingArchiveFactory>,
-    adoption: workspaces::Adoption,
 }
 
 impl ControllerLifecycleManager {
@@ -1051,10 +1043,7 @@ impl ControllerLifecycleManager {
                 robot_id: None,
             },
             robot: std::sync::Mutex::default(),
-            recording: std::sync::Mutex::new(RobotRecording {
-                installed: None,
-                adopt: self.adoption.existing_robot_id(&id)?,
-            }),
+            installed_composition: std::sync::Mutex::default(),
             cameras_deferred: AtomicBool::new(false),
             reported_board: match &deployment.group.deployment {
                 super::ControllerDeployment::Remote(remote) => {
@@ -1168,7 +1157,6 @@ pub(super) fn mount(
         require_controller_membership,
         recording_archive,
         history: super::ServerHistory::from_environment(runtime)?,
-        adoption: workspaces::Adoption(workspace_stores.builtin_database.clone()),
     });
     let listener = health_routes().merge(
         Router::new()

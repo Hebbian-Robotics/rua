@@ -151,8 +151,8 @@ impl SharedCameraJournal {
     }
 }
 
-// INVARIANT: Only one server may recover and issue viewer grants in a given
-// database. A second server would revoke the first server's active viewers.
+// INVARIANT: Only one server may recover and issue grants for a journal.
+// A second server would revoke the first server's active viewers.
 enum JournalLock {
     Sqlite { _file: File },
     Postgres(Mutex<PgConnection>),
@@ -175,15 +175,20 @@ impl JournalLock {
                 file.try_lock().context(ALREADY_RUNNING)?;
                 Ok(Self::Sqlite { _file: file })
             }
-            Database::Postgres(pool) => {
+            Database::Postgres(postgres_database) => {
                 // WHY: Session locks survive transaction boundaries. Detach
                 // before acquisition so the pool can never lend out this lock.
                 let (session, acquired) = postgres::wait(async {
-                    let mut session = pool.acquire().await?.detach();
-                    let acquired =
-                        query_scalar::<_, bool>("SELECT pg_try_advisory_lock(1953853696, 2)")
-                            .fetch_one(&mut session)
-                            .await?;
+                    let mut session = postgres_database.pool.acquire().await?.detach();
+                    // WHY: Keep the original lock for unscoped databases across upgrades.
+                    let lock = match database.namespace() {
+                        Some(namespace) => query_scalar::<_, bool>(
+                            "SELECT pg_try_advisory_lock(hashtextextended('rua/viewer-grants/' || $1, 0))",
+                        )
+                        .bind(namespace),
+                        None => query_scalar::<_, bool>("SELECT pg_try_advisory_lock(1953853696, 2)"),
+                    };
+                    let acquired = lock.fetch_one(&mut session).await?;
                     Ok((session, acquired))
                 })?;
                 ensure!(acquired, ALREADY_RUNNING);
@@ -264,7 +269,7 @@ fn record_rooms(connection: &Connection, identity: &str, rooms: &BTreeSet<String
     for room in rooms {
         connection.execute(
             "INSERT INTO rua_viewer_grants (identity, room) VALUES ($1, $2)
-             ON CONFLICT (identity, room) DO NOTHING",
+             ON CONFLICT DO NOTHING",
             params![identity, room],
         )?;
     }

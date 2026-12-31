@@ -49,9 +49,22 @@ stores the pairing code in one transaction. The CLI and controller only need
 the server endpoint and their own credentials.
 
 Profiles, models, calibration files and TLS keys remain on the server host.
-Running locally requires no cloud account. Hosted deployments can supply an
-external catalog, identity provider and inventory with their own placement and
-authorization rules. These deployments retain control of sign-up and membership.
+Running locally requires no cloud account. Deployments with a separate
+identity provider and physical inventory can reuse the server's
+[PostgreSQL catalog](../server/src/workspace_catalog.rs) through
+`postgres_catalog`. The service supplies a `WorkspacePolicy` for account ID
+normalization, live route authorization and access limits. The server owns
+membership changes, assignments, aliases, API tokens and viewer recovery.
+
+A restricted catalog login uses the same transaction queries against views in
+`rua_catalog`. Each transaction sets `rua.namespace` and checks
+`rua_catalog.namespace()` against the database login. Requests also set
+`rua.issuer` and `rua.subject` locally to the transaction. The views supply
+effective membership roles and enforce write permissions. A deployment can
+bind a physical arm to a controller role through `catalog_control_groups`
+and publish current robot identities through `catalog_robots`. A missing
+binding grants no access. Standalone PostgreSQL and SQLite need none of
+these views or login mappings.
 
 One API serves every robot. Robot operations live under
 `/v1/robots/{robot_id}`. Operator routes such as configuration and pairing live
