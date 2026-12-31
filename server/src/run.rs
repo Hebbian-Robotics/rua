@@ -20,7 +20,7 @@ use signal_hook::consts::{SIGINT, SIGTERM};
 use crate::controller_setup::ConfiguredControlGroup;
 
 mod controller;
-pub(crate) mod enrollment;
+pub mod enrollment;
 mod fleet;
 mod groups;
 mod management;
@@ -224,7 +224,7 @@ pub(crate) struct Admission {
 }
 
 pub(crate) trait Management: Send + Sync {
-    fn enrollment(&self) -> Option<&enrollment::EnrollmentPool>;
+    fn enrollment(&self) -> Option<Arc<enrollment::EnrollmentPool>>;
     fn list_controllers(&self) -> anyhow::Result<hebbian_contracts::ControllerFleet>;
     fn read_controller(
         &self,
@@ -538,7 +538,7 @@ impl RunningApi {
 
 pub(crate) fn run_supervised(
     source: Arc<dyn ControllerSource>,
-    http_address: &str,
+    http: &crate::commands::HttpArguments,
     capabilities: &web::MediaCapabilities,
     management: Option<Arc<dyn Management>>,
     database: Option<crate::database::Database>,
@@ -574,13 +574,15 @@ pub(crate) fn run_supervised(
         .as_ref()
         .map(|store| management::controllers::routes(store, Arc::clone(&status)))
         .transpose()?;
-    let (server, controllers) = HttpListener::start(http_address, move |runtime, bound| {
+    let allow_unauthenticated = http.allow_unauthenticated;
+    let (server, controllers) = HttpListener::start(&http.http_address, move |runtime, bound| {
         let (routes, controllers) = groups::mount(
             runtime,
             bound,
             capabilities,
             management.as_ref(),
             groups::MountOptions {
+                allow_unauthenticated,
                 database,
                 require_controller_membership,
                 workspace_catalog,

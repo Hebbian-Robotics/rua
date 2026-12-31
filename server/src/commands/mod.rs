@@ -1,6 +1,6 @@
 //! The command line: its arguments and commands.
 mod serve;
-pub(crate) use serve::ServeArguments;
+pub(crate) use serve::{HttpArguments, ServeArguments};
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -29,6 +29,8 @@ pub(crate) struct ControllerCli {
 
 #[derive(Subcommand)]
 pub(crate) enum ControllerCommand {
+    #[command(name = "enrollment-so101", hide = true)]
+    EnrollmentSo101 { serial: String },
     /// Run the motor controller and attach it to a RUA server.
     Controller(ControllerArguments),
     /// Supervise the motor loop separately from a replaceable controller.
@@ -293,6 +295,8 @@ pub(crate) struct PairingArguments {
         "plant_lag_seconds", "managed_child", "health_address"
     ])]
     pub(crate) pair_only: bool,
+    #[arg(long, requires = "pair_only", hide = true)]
+    pub(crate) so101: Option<String>,
 }
 
 #[derive(clap::Args)]

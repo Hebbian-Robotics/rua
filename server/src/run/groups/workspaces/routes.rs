@@ -32,7 +32,7 @@ pub(super) fn routes(
     provider: Provider,
     state: Workspaces,
     minimum: Option<semver::Version>,
-    enrollment: Option<Arc<dyn crate::run::Management>>,
+    enrollment: Option<Arc<crate::run::enrollment::EnrollmentPool>>,
 ) -> Router {
     let robots = super::robot_routes(Some(provider.clone()), minimum).route_layer(
         middleware::from_fn_with_state(

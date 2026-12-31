@@ -46,6 +46,8 @@ pub enum CameraPublishIssuer {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "source", deny_unknown_fields)]
 pub enum ProvisionedControlGroup {
+    /// One remote SO-101 with an isolated calibration supplied during pairing.
+    PairedSo101 { arm: Box<crate::So101Enrollment> },
     /// A physical arm, built from the arm registry by its USB adapter serial.
     /// Only hardware and remote controllers drive one.
     Registered {
@@ -79,6 +81,7 @@ impl ProvisionedControlGroup {
     pub fn serial(&self) -> Option<&crate::AdapterSerial> {
         match self {
             Self::Registered { serial, .. } => Some(serial),
+            Self::PairedSo101 { arm } => Some(&arm.serial),
             Self::Profile { .. } => None,
         }
     }
@@ -86,6 +89,7 @@ impl ProvisionedControlGroup {
     #[must_use]
     pub fn base_pose(&self) -> Option<BasePose> {
         match self {
+            Self::PairedSo101 { .. } => None,
             Self::Registered { base_pose, .. } | Self::Profile { base_pose, .. } => *base_pose,
         }
     }
@@ -93,6 +97,7 @@ impl ProvisionedControlGroup {
     #[must_use]
     pub fn relative_to(&self) -> Option<&Identifier> {
         match self {
+            Self::PairedSo101 { .. } => None,
             Self::Registered { relative_to, .. } | Self::Profile { relative_to, .. } => {
                 relative_to.as_ref()
             }
@@ -155,6 +160,16 @@ impl ControllerProvisioning {
         let mut pending = Vec::new();
         let mut children = BTreeMap::<_, Vec<_>>::new();
         for (name, control_group) in &self.control_groups {
+            if matches!(control_group, ProvisionedControlGroup::PairedSo101 { .. })
+                && (!matches!(self.deployment, ControllerDeploymentMode::Remote { .. })
+                    || self.control_groups.len() != 1
+                    || configuration.is_some_and(|document| {
+                        document.control_groups.len() != 1
+                            || !document.control_groups.contains_key(name.as_str())
+                    }))
+            {
+                return Err("A paired SO-101 needs a dedicated remote controller".into());
+            }
             match control_group.serial() {
                 Some(_) if !drives_hardware => {
                     return Err(format!(

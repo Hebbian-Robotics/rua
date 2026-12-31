@@ -9,7 +9,7 @@ mod controllers;
 mod hosted;
 mod robots;
 
-pub(crate) use controllers::{insert_controller, read_controller};
+pub(crate) use controllers::{active_adapter, insert_controller, read_controller};
 use hosted::HostedStore;
 
 #[derive(Debug, Clone, Copy)]

@@ -224,6 +224,7 @@ pub struct RemoteControllerListener {
     pub credential: uuid::Uuid,
     pub identity: tonic::transport::Identity,
     pub usb_serials: BTreeMap<String, String>,
+    pub(crate) paired_so101: bool,
     pub(crate) pairing: Option<PairingSource>,
     pub pairing_issuer: Option<PairingIssuer>,
     pub trace_directories: BTreeMap<String, std::path::PathBuf>,
@@ -285,6 +286,7 @@ pub(crate) fn bind_controller_listener(
             let published = crate::controller_bootstrap::PublishedConfiguration::load(
                 control_groups,
                 &configuration.usb_serials,
+                configuration.paired_so101,
             )?;
             let configuration_id = published.id;
             let published = match &activation {

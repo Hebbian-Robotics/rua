@@ -41,10 +41,74 @@ use uuid::Uuid;
 
 use super::{Directory, participant_error};
 
+#[derive(Clone)]
+pub(super) enum OperatorAccess {
+    Loopback {
+        port: u16,
+    },
+    Network(SocketAddr),
+    Published {
+        authority: Authority,
+        origin: String,
+    },
+}
+
+impl OperatorAccess {
+    fn network(address: SocketAddr) -> Result<Self> {
+        let Some(value) = std::env::var_os("RUA_UNAUTHENTICATED_ORIGIN") else {
+            return Ok(Self::Network(address));
+        };
+        let url = reqwest::Url::parse(value.to_str().unwrap_or_default())?;
+        anyhow::ensure!(
+            matches!(url.scheme(), "http" | "https")
+                && url.host().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.path() == "/"
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "RUA_UNAUTHENTICATED_ORIGIN must be an HTTP or HTTPS origin"
+        );
+        let origin = url.origin().ascii_serialization();
+        let authority = origin
+            .parse::<axum::http::Uri>()?
+            .authority()
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("Missing public API host"))?;
+        Ok(Self::Published { authority, origin })
+    }
+
+    // INVARIANT: A browser can send matching Host and Origin for a DNS name
+    // controlled by another site. Check the host even for requests without Origin.
+    fn trusted_origin(&self, host: &Authority, peer: SocketAddr) -> Option<String> {
+        let ip = host
+            .host()
+            .trim_matches(['[', ']'])
+            .parse::<IpAddr>()
+            .ok()
+            .map(|ip| ip.to_canonical());
+        let port = host.port_u16().unwrap_or(80);
+        match self {
+            Self::Loopback { port: bound } => {
+                let local = host.host().eq_ignore_ascii_case("localhost")
+                    || ip.is_some_and(|ip| ip.is_loopback());
+                (local && port == *bound && peer.ip().to_canonical().is_loopback())
+                    .then(|| format!("http://{host}"))
+            }
+            Self::Network(bound) => {
+                let matches = ip.is_some_and(|ip| {
+                    bound.ip().is_unspecified() || ip == bound.ip().to_canonical()
+                }) || (host.host().eq_ignore_ascii_case("localhost")
+                    && peer.ip().to_canonical().is_loopback());
+                (matches && port == bound.port()).then(|| format!("http://{host}"))
+            }
+            Self::Published { authority, origin } => (authority == host).then(|| origin.clone()),
+        }
+    }
+}
+
 pub(super) enum Access {
-    // INVARIANT: Without an identity provider, only callers on this computer may
-    // connect, and each acts as the instance operator.
-    LocalOperator { address: SocketAddr },
+    Operator(OperatorAccess),
     SharedIdentity(Box<WorkspaceIdentityProvider>),
 }
 
@@ -52,21 +116,38 @@ impl Access {
     pub(super) fn from_environment(
         address: SocketAddr,
         factory: Option<crate::workspace_catalog::WorkspaceIdentityFactory>,
+        allow_unauthenticated: bool,
     ) -> Result<Self> {
-        if let Some(provider) = WorkspaceIdentityProvider::from_environment(address, factory)? {
+        if let Some(path) = std::env::var_os("RUA_WORKSPACE_OIDC_CONFIG") {
+            anyhow::ensure!(
+                !allow_unauthenticated,
+                "--allow-unauthenticated cannot be combined with RUA_WORKSPACE_OIDC_CONFIG"
+            );
+            anyhow::ensure!(
+                address.ip().to_canonical().is_loopback(),
+                "Bind the shared workspace server to loopback behind an HTTPS reverse proxy"
+            );
+            let provider = WorkspaceIdentityProvider::load(std::path::Path::new(&path), factory)?;
             return Ok(Self::SharedIdentity(Box::new(provider)));
+        }
+        if allow_unauthenticated {
+            eprintln!(
+                "WARNING: Unauthenticated network access enabled on {address}. Anyone who can reach this API can control every robot, read recordings and change workspace assignments. Restrict access to trusted clients."
+            );
+            return Ok(Self::Operator(OperatorAccess::network(address)?));
         }
         anyhow::ensure!(
             address.ip().to_canonical().is_loopback(),
-            "Without workspace identity the server accepts only this computer. Bind \
-             --http-address to a loopback address, or set RUA_WORKSPACE_OIDC_CONFIG to share it"
+            "Bind --http-address to loopback or explicitly grant all reachable clients operator access with --allow-unauthenticated"
         );
-        Ok(Self::LocalOperator { address })
+        Ok(Self::Operator(OperatorAccess::Loopback {
+            port: address.port(),
+        }))
     }
 
     fn identity(&self) -> Option<&WorkspaceIdentityProvider> {
         match self {
-            Self::LocalOperator { .. } => None,
+            Self::Operator(_) => None,
             Self::SharedIdentity(provider) => Some(provider),
         }
     }
@@ -180,13 +261,15 @@ impl CatalogView {
 // workspace administration; API tokens cannot use these routes.
 fn account_routes(
     token_issuer: tokens::TokenIssuer,
-    enrollment: Option<Arc<dyn crate::run::Management>>,
+    enrollment: Option<Arc<crate::run::enrollment::EnrollmentPool>>,
 ) -> Router<Workspaces> {
     let mut routes = Router::new();
     if let Some(store) = enrollment {
         routes = routes.route(
             "/v1/robot-enrollments",
-            post(enrollment::enroll).layer(Extension(store)),
+            post(enrollment::enroll)
+                .layer::<_, std::convert::Infallible>(DefaultBodyLimit::max(32 * 1024))
+                .layer(Extension(store)),
         );
     }
     routes
@@ -250,7 +333,7 @@ pub(super) fn routes(
     stores: WorkspaceStores,
     camera_journal: Option<Arc<hebbian_rua_server::web::SharedCameraJournal>>,
     minimum: Option<semver::Version>,
-    enrollment: Option<Arc<dyn crate::run::Management>>,
+    enrollment: Option<Arc<crate::run::enrollment::EnrollmentPool>>,
 ) -> Router {
     let limits = access.identity().map_or_else(
         Default::default,
@@ -258,55 +341,50 @@ pub(super) fn routes(
     );
     let state = state(directory, stores, camera_journal, limits);
     match access {
-        Access::LocalOperator { address } => {
-            account_routes(tokens::TokenIssuer::Instance, enrollment)
-                .merge(robot_routes(None, minimum))
-                .merge(mcp::routes(&state, None))
-                .merge(recordings::download_routes())
-                .with_state(state)
-                .layer(Extension(Actor::Local))
-                .route_layer(middleware::from_fn_with_state(address, local_operator))
-        }
+        Access::Operator(access) => account_routes(tokens::TokenIssuer::Instance, enrollment)
+            .merge(robot_routes(None, minimum))
+            .merge(mcp::routes(&state, None))
+            .merge(recordings::download_routes())
+            .with_state(state)
+            .layer(Extension(Actor::Local))
+            .route_layer(middleware::from_fn_with_state(access, operator_access)),
         Access::SharedIdentity(provider) => routes::routes(*provider, state, minimum, enrollment),
     }
 }
 
-async fn local_operator(
-    State(address): State<SocketAddr>,
+async fn operator_access(
+    State(access): State<OperatorAccess>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request,
     next: Next,
 ) -> Response {
     let headers = request.headers();
-    let local_host = headers
+    let Some(host) = headers
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
         .and_then(|host| host.parse::<Authority>().ok())
-        .filter(|authority| {
-            authority.port_u16().unwrap_or(80) == address.port()
-                && (authority.host().eq_ignore_ascii_case("localhost")
-                    || authority
-                        .host()
-                        .trim_matches(['[', ']'])
-                        .parse::<IpAddr>()
-                        .is_ok_and(|ip| ip.to_canonical().is_loopback()))
-        });
-    let Some(host) = local_host.filter(|_| peer.ip().to_canonical().is_loopback()) else {
+        .filter(|host| !host.as_str().contains('@'))
+    else {
+        return participant_error(StatusCode::BAD_REQUEST, "A valid Host header is required");
+    };
+    let Some(expected_origin) = access.trusted_origin(&host, peer) else {
         return participant_error(
             StatusCode::FORBIDDEN,
-            "This server accepts only local loopback callers",
+            "Use the server address or its configured origin",
         );
     };
     if headers
-        .get(header::ORIGIN)
-        .is_some_and(|origin| origin.as_bytes() != format!("http://{host}").as_bytes())
+        .get_all(header::ORIGIN)
+        .iter()
+        .any(|origin| origin.as_bytes() != expected_origin.as_bytes())
         || headers
-            .get("sec-fetch-site")
-            .is_some_and(|value| value == "cross-site")
+            .get_all("sec-fetch-site")
+            .iter()
+            .any(|value| value == "cross-site")
     {
         return participant_error(
             StatusCode::FORBIDDEN,
-            "Call this server from its own local address",
+            "Call this server from its own origin",
         );
     }
     let mut response = next.run(request).await;

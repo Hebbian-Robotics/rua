@@ -998,6 +998,7 @@ fn controller_scope(
 }
 
 pub(super) struct MountOptions {
+    pub(super) allow_unauthenticated: bool,
     pub(super) database: Option<crate::database::Database>,
     pub(super) require_controller_membership: bool,
     pub(super) workspace_catalog: Option<WorkspaceCatalogFactory>,
@@ -1145,13 +1146,16 @@ pub(super) fn mount(
     options: MountOptions,
 ) -> Result<(Router, Arc<ControllerLifecycleManager>)> {
     let MountOptions {
+        allow_unauthenticated,
         database,
         require_controller_membership,
         workspace_catalog,
         workspace_identity,
         recording_archive,
     } = options;
-    let access = workspaces::Access::from_environment(address, workspace_identity)?;
+    let access =
+        workspaces::Access::from_environment(address, workspace_identity, allow_unauthenticated)?;
+    let enrollment = management.and_then(|store| store.enrollment());
     let workspace_stores =
         workspaces::configured_catalog(runtime, &access, workspace_catalog, database)?;
     let fleet = Arc::new(Fleet::default());
@@ -1182,7 +1186,7 @@ pub(super) fn mount(
         workspaces::Access::SharedIdentity(_) => {
             recover_shared_camera_journal(runtime, capabilities, &workspace_stores)?
         }
-        workspaces::Access::LocalOperator { .. } => None,
+        workspaces::Access::Operator(_) => None,
     };
     let listener = match management {
         Some(store) => listener
@@ -1197,9 +1201,7 @@ pub(super) fn mount(
             workspace_stores,
             camera_journal,
             client_version::minimum()?,
-            management
-                .filter(|store| store.enrollment().is_some())
-                .cloned(),
+            enrollment,
         ))
         .layer(axum::middleware::from_fn(crate::telemetry::trace_request));
     Ok((listener, controllers))

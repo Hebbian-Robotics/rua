@@ -15,6 +15,8 @@ use uuid::Uuid;
 
 #[derive(Clone)]
 pub enum Actor {
+    // INVARIANT: Local identifies the instance operator, not the peer address.
+    // With --allow-unauthenticated remote callers share this identity.
     Local,
     ApiToken {
         issuer: String,

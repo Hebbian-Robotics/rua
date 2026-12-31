@@ -4,7 +4,7 @@ mod configuration;
 pub(crate) use configuration::controller_credential;
 
 pub(crate) use configuration::{
-    ConfigurationDenial, check_setup, insert_controller, read_controller, serve,
+    ConfigurationDenial, active_adapter, check_setup, insert_controller, read_controller, serve,
 };
 
 use std::collections::BTreeMap;

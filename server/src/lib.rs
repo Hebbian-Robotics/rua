@@ -26,6 +26,7 @@ pub mod media_status;
 pub mod profile;
 pub mod recording;
 mod run;
+pub(crate) use run::enrollment;
 pub mod run_telemetry;
 mod serve;
 pub use serve::RecordingArchiveStorage;

@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::Path;
 
+use crate::database::Database;
 use anyhow::{Result, ensure};
 use hebbian_contracts::{
     ControllerDeploymentMode, ControllerProvisioning, Identifier, ProvisionedControlGroup,
@@ -12,26 +13,42 @@ use uuid::Uuid;
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct EnrollmentSlot {
+pub struct EnrollmentSlot {
     pub endpoint: String,
     pub workspace_id: Option<Uuid>,
     address: SocketAddr,
     tls_certificate: SecretFile,
     tls_key: SecretFile,
-    media_address: Option<SocketAddr>,
+    pub(crate) media_address: Option<SocketAddr>,
+    #[serde(default)]
+    pub allow_so101: bool,
     profile: String,
     profile_control_group: String,
 }
 
 impl EnrollmentSlot {
-    pub(crate) fn provisioning(&self, controller: &str) -> Result<ControllerProvisioning> {
+    pub fn provisioning(
+        &self,
+        controller: &str,
+        arm: Option<&hebbian_contracts::So101Enrollment>,
+    ) -> Result<ControllerProvisioning> {
         let group = Identifier::try_from(controller.to_owned()).map_err(anyhow::Error::msg)?;
-        let profile = ProvisionedControlGroup::Profile {
-            profile: self.profile.clone(),
-            profile_control_group: self.profile_control_group.clone(),
-            mirror_serial: None,
-            base_pose: None,
-            relative_to: None,
+        let profile = if let Some(arm) = arm {
+            ensure!(
+                self.allow_so101,
+                "This listener does not accept SO-101 enrollment"
+            );
+            ProvisionedControlGroup::PairedSo101 {
+                arm: Box::new(arm.clone()),
+            }
+        } else {
+            ProvisionedControlGroup::Profile {
+                profile: self.profile.clone(),
+                profile_control_group: self.profile_control_group.clone(),
+                mirror_serial: None,
+                base_pose: None,
+                relative_to: None,
+            }
         };
         Ok(ControllerProvisioning {
             deployment: ControllerDeploymentMode::Remote {
@@ -51,14 +68,35 @@ impl EnrollmentSlot {
     }
 }
 
+// INVARIANT: The configuration login owns writes to the fleet. Its namespace constrains
+// the rows visible to the same enrollment transaction used by every server.
+#[derive(Clone)]
+pub(crate) struct EnrollmentDatabase {
+    pub(crate) database: Database,
+    pub(crate) namespace: Option<String>,
+}
+
+impl From<Database> for EnrollmentDatabase {
+    fn from(database: Database) -> Self {
+        Self {
+            database,
+            namespace: None,
+        }
+    }
+}
+
 pub(crate) struct EnrollmentPool {
     pub slots: Vec<EnrollmentSlot>,
+    pub store: EnrollmentDatabase,
+    pub profile_directory: std::path::PathBuf,
 }
 
 impl EnrollmentPool {
     pub(crate) fn new(
+        store: EnrollmentDatabase,
         mut slots: Vec<EnrollmentSlot>,
         files_directory: &Path,
+        profile_directory: &Path,
         default_media_address: SocketAddr,
     ) -> Result<Self> {
         let mut endpoints = HashSet::new();
@@ -101,7 +139,38 @@ impl EnrollmentPool {
                 );
             }
         }
-        Ok(Self { slots })
+        Ok(Self {
+            slots,
+            store,
+            profile_directory: profile_directory.to_owned(),
+        })
+    }
+}
+
+pub(crate) struct Allocation {
+    pub controller: Identifier,
+    pub endpoint: String,
+    pub workspace: String,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum EnrollmentDenial {
+    Forbidden,
+    Ambiguous,
+    Conflict,
+    Capacity,
+    InvalidArm,
+}
+
+pub(crate) enum Reservation {
+    Denied { error: EnrollmentDenial },
+    Reserved(Allocation),
+}
+
+impl Reservation {
+    #[must_use]
+    pub fn denied(error: EnrollmentDenial) -> Self {
+        Self::Denied { error }
     }
 }
 
@@ -125,9 +194,14 @@ mod tests {
     fn enrollment_reserves_effective_media_ports_before_allocating_controllers() -> Result<()> {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         let default_address = "127.0.0.1:8781".parse()?;
+        let directory = tempfile::tempdir()?;
+        let database =
+            crate::database::Database::sqlite(&directory.path().join("enrollment.sqlite"))?;
         let pool = |first, second| {
             EnrollmentPool::new(
+                database.clone().into(),
                 vec![slot(8793, first)?, slot(8794, second)?],
+                &fixtures,
                 &fixtures,
                 default_address,
             )

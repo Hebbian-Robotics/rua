@@ -4,7 +4,7 @@ mod provisioner;
 pub(crate) use provisioner::controller_credential;
 mod store;
 
-pub(crate) use store::{ConfigurationDenial, insert_controller, read_controller};
+pub(crate) use store::{ConfigurationDenial, active_adapter, insert_controller, read_controller};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -24,6 +24,7 @@ use self::provisioner::{ControlGroupDefinitionSource, Provisioner};
 use self::store::Store;
 use super::{WorkDirectory, apply_camera_overrides, clear_simulator_control_groups};
 use crate::commands::ServeArguments;
+use crate::enrollment::{EnrollmentDatabase, EnrollmentPool, EnrollmentSlot};
 use crate::run::{Admission, ControllerSource, run_supervised};
 
 // INVARIANT: server.json holds only this server's own software settings.
@@ -32,7 +33,7 @@ use crate::run::{Admission, ControllerSource, run_supervised};
 #[serde(deny_unknown_fields)]
 struct ServerConfiguration {
     #[serde(default)]
-    robot_enrollment: Vec<crate::run::enrollment::EnrollmentSlot>,
+    robot_enrollment: Vec<EnrollmentSlot>,
     media_room_namespace: Option<uuid::Uuid>,
     // WHY: Controller records name TLS files, pairing codes and profile files
     // relative to this directory, so a record never holds a secret or an
@@ -244,6 +245,27 @@ pub(crate) fn check_setup(
     Ok(())
 }
 
+// INVARIANT: Allocate the controller and its membership in one database.
+fn enrollment_store(
+    store: Option<&Store>,
+    extensions: &crate::ServerExtensions,
+    slots: &mut [EnrollmentSlot],
+    default_media_address: std::net::SocketAddr,
+) -> anyhow::Result<EnrollmentDatabase> {
+    match (store, extensions.workspace_catalog) {
+        (Some(Store::BuiltIn(database)), None) => Ok(database.clone().into()),
+        (Some(Store::Hosted(authority)), Some(_)) => {
+            // WHY: The authority checks effective media ports across all
+            // controllers. Built-in records retain their optional override.
+            for slot in slots {
+                slot.media_address.get_or_insert(default_media_address);
+            }
+            Ok(authority.enrollment())
+        }
+        _ => anyhow::bail!("Robot enrollment requires matching inventory and workspace catalog"),
+    }
+}
+
 pub(crate) fn serve(
     mut arguments: ServeArguments,
     web: &WebSettings,
@@ -271,39 +293,43 @@ pub(crate) fn serve(
         store.is_none() || arguments.cameras.is_empty(),
         "--camera applies only to a discovered robot. Add cameras to the controller's record"
     );
-    let enrollment = if settings.robot_enrollment.is_empty() {
-        None
-    } else {
-        ensure!(
-            token.is_some()
-                && matches!(store, Some(Store::BuiltIn(_)))
-                && extensions.workspace_catalog.is_none(),
-            "Robot enrollment requires the built-in catalog and RUA_MANAGEMENT_TOKEN"
-        );
-        controller_credential("enrollment")?;
-        Some(crate::run::enrollment::EnrollmentPool::new(
-            settings.robot_enrollment.clone(),
-            &files_directory,
-            arguments.media_address,
-        )?)
-    };
     let capabilities = MediaCapabilities::resolve(web)?;
     let work_directory = WorkDirectory::open(arguments.work_directory.take())?;
     let directory = work_directory.path();
     clear_simulator_control_groups(directory)?;
-    let provisioner = provisioner(&arguments, web, &settings, files_directory, directory)?;
-    let provisioner = match (&store, &enrollment) {
-        (Some(Store::BuiltIn(database)), Some(_)) => {
-            provisioner.with_enrollment_database(database.clone())
-        }
-        _ => provisioner,
-    };
+    let mut provisioner = provisioner(
+        &arguments,
+        web,
+        &settings,
+        files_directory.clone(),
+        directory,
+    )?;
+    let mut slots = settings.robot_enrollment;
+    if !slots.is_empty() {
+        ensure!(
+            token.is_some(),
+            "Robot enrollment requires RUA_MANAGEMENT_TOKEN"
+        );
+        controller_credential("enrollment")?;
+        let inventory = enrollment_store(
+            store.as_ref(),
+            &extensions,
+            &mut slots,
+            arguments.media_address,
+        )?;
+        provisioner.enrollment = Some(Arc::new(EnrollmentPool::new(
+            inventory,
+            slots,
+            &files_directory,
+            provisioner.profile_directory(),
+            arguments.media_address,
+        )?));
+    }
     match (store, token) {
         (Some(store), Some(token)) => management::start(
             store,
             provisioner,
             &token,
-            enrollment,
             &arguments,
             &capabilities,
             directory,
@@ -330,7 +356,7 @@ pub(crate) fn serve(
                     provisioner,
                     records,
                 }),
-                &arguments.http_address,
+                &arguments.http,
                 &capabilities,
                 None,
                 database,

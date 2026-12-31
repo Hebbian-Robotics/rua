@@ -108,6 +108,9 @@ On Linux and macOS, `rua server start` runs `hebbian-rua-server serve` with
 the supplied options. Put the server on `PATH` or set `HEBBIAN_RUA_SERVER`
 to its absolute path. On Windows, use [WSL2](../docs/windows-wsl.md) to run the server.
 
+To use a second computer, [share the server on a private network](../docs/install-from-source.md#share-a-server-without-sign-in)
+or [configure individual accounts](../docs/install-from-source.md#enable-shared-workspace-api-access).
+
 ```sh
 rua --help
 rua state

@@ -4,7 +4,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::controller_connection::PlantSelection;
-use crate::database::Database;
+use crate::run::enrollment::EnrollmentPool;
 use anyhow::{Context, ensure};
 use hebbian_contracts::{
     ControllerDeploymentMode, ControllerProvisioning, ProvisionedControlGroup,
@@ -15,6 +15,7 @@ use hebbian_rua_server::profile::{self, RobotProfile};
 use hebbian_rua_server::web::WebSettings;
 use server_access::new_room_name;
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 
 use super::control_groups::{
     ControlGroupBuilder, ControlGroupPlant, SimulatorTimeouts, validate_controller_members,
@@ -27,7 +28,7 @@ use crate::run::{ApiDeployment, ControllerDeployment, ControllerGroup};
 // holds the server's own settings, which no record may change.
 pub(super) struct Provisioner {
     files_directory: PathBuf,
-    enrollment_database: Option<Database>,
+    pub(super) enrollment: Option<Arc<EnrollmentPool>>,
     profile_directory: PathBuf,
     trace_root: PathBuf,
     work_directory: PathBuf,
@@ -78,7 +79,7 @@ impl Provisioner {
     ) -> Self {
         Self {
             files_directory: directories.files,
-            enrollment_database: None,
+            enrollment: None,
             profile_directory: directories.profiles,
             trace_root: directories.traces,
             work_directory: directories.work,
@@ -88,11 +89,6 @@ impl Provisioner {
             simulator,
             exclusive_resources: std::sync::Mutex::default(),
         }
-    }
-
-    pub(super) fn with_enrollment_database(mut self, database: Database) -> Self {
-        self.enrollment_database = Some(database);
-        self
     }
 
     pub(super) fn profile_directory(&self) -> &Path {
@@ -177,8 +173,7 @@ impl Provisioner {
             media_address,
             &configured,
         )?;
-        let deployment =
-            self.deployment(name, &provisioning.deployment, &configured, &mut resources)?;
+        let deployment = self.deployment(name, provisioning, &configured, &mut resources)?;
         let group = ControllerGroup {
             name: name.to_owned(),
             control_groups: configured,
@@ -247,6 +242,9 @@ impl Provisioner {
                     let name = name.as_str();
                     let base_pose = poses.get(name).copied();
                     let configured = match control_group {
+                        ProvisionedControlGroup::PairedSo101 { arm } => {
+                            builder.build_paired_so101(name, arm, directory)
+                        }
                         ProvisionedControlGroup::Registered { serial, .. } => {
                             builder.build_registered(name, serial, base_pose, directory)
                         }
@@ -405,11 +403,11 @@ impl Provisioner {
     fn deployment(
         &self,
         controller: &str,
-        mode: &ControllerDeploymentMode,
+        provisioning: &ControllerProvisioning,
         control_groups: &[ConfiguredControlGroup],
         resources: &mut ExclusiveControllerResources,
     ) -> anyhow::Result<ControllerDeployment> {
-        let plant = match mode {
+        let plant = match &provisioning.deployment {
             ControllerDeploymentMode::Hardware => PlantSelection::ConfiguredHardware,
             ControllerDeploymentMode::Simulator => PlantSelection::Simulator {
                 socket_directory: self.work_directory.canonicalize()?,
@@ -448,6 +446,9 @@ impl Provisioner {
                 return Ok(ControllerDeployment::Remote(Box::new(
                     RemoteControllerListener {
                         address: *address,
+                        paired_so101: provisioning.control_groups.values().any(|group| {
+                            matches!(group, ProvisionedControlGroup::PairedSo101 { .. })
+                        }),
                         credential,
                         usb_serials: control_groups
                             .iter()
@@ -457,11 +458,12 @@ impl Provisioner {
                                 })
                             })
                             .collect(),
-                        pairing: PairingSource::for_controller(
+                        pairing: PairingSource::for_listener(
                             resources.pairing_file.clone(),
-                            self.enrollment_database.as_ref(),
+                            self.enrollment.as_deref(),
+                            provisioning,
                             controller,
-                        )?,
+                        ),
                         pairing_issuer,
                         trace_directories: BTreeMap::new(),
                         trace_archive: None,

@@ -27,11 +27,13 @@ impl PublishedConfiguration {
     pub fn load(
         mut control_groups: Vec<(String, PathBuf)>,
         usb_serials: &BTreeMap<String, String>,
+        paired_so101: bool,
     ) -> anyhow::Result<Self> {
         let mut models = BTreeMap::new();
         let mut storage = AssetStorage::Transfer {
             models: &mut models,
             remaining: ASSET_LIMIT,
+            paired_so101,
         };
         let (control_groups, id) =
             build_configuration(&mut control_groups, usb_serials, &mut storage)?;
@@ -80,6 +82,7 @@ enum AssetStorage<'a> {
     Transfer {
         remaining: usize,
         models: &'a mut BTreeMap<[u8; 32], ControllerModel>,
+        paired_so101: bool,
     },
 }
 
@@ -105,7 +108,7 @@ impl AssetStorage<'_> {
         }
     }
 
-    fn resolve_mesh(&self, root: &Path, asset: &str) -> anyhow::Result<PathBuf> {
+    fn resolve_asset(&self, root: &Path, asset: &str) -> anyhow::Result<PathBuf> {
         match self {
             Self::Local => Ok(root.join(asset)),
             Self::Transfer { .. } => {
@@ -195,8 +198,23 @@ fn build_control_group(
         });
     }
     for asset in mesh_paths(&model) {
-        let path = storage.resolve_mesh(&model_root, asset)?;
+        let path = storage.resolve_asset(&model_root, asset)?;
         fingerprints.push((asset, storage.collect(asset, &path, &mut assets)?));
+    }
+    if matches!(
+        storage,
+        AssetStorage::Transfer {
+            paired_so101: true,
+            ..
+        }
+    ) {
+        // ROBOT-SAFETY: The companion verifies these against its built-in pins
+        // and rebuilds the expected settings from the local calibration.
+        let catalog = model_root.parent().context("Missing SO-101 catalog")?;
+        for asset in crate::so101::PROFILE_ASSETS {
+            let path = storage.resolve_asset(catalog, asset)?;
+            fingerprints.push((asset, storage.collect(asset, &path, &mut assets)?));
+        }
     }
     config.urdf = "model.urdf".into();
     if let Some(policy) = &mut config.policy {
