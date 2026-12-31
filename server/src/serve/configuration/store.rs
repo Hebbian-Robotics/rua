@@ -55,6 +55,15 @@ impl Store {
         if let Some(open) = extensions.inventory
             && let Some(inventory) = open()?
         {
+            // INVARIANT: An external fleet must never inherit local workspace grants.
+            ensure!(
+                extensions.workspace_catalog.is_some(),
+                "An external inventory requires a workspace catalog extension"
+            );
+            ensure!(
+                std::env::var_os("RUA_DATABASE_URL").is_none(),
+                "RUA_DATABASE_URL cannot be combined with an external inventory"
+            );
             return Ok(Database::scoped_postgres(
                 inventory.pool,
                 PostgresScope::Inventory(inventory.policy),

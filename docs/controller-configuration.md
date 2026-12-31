@@ -241,7 +241,8 @@ supports SQLite and PostgreSQL. If your service manages hardware assignments
 and operator approvals, its launcher can supply a factory through
 `ServerExtensions::inventory`. Return a
 [`PostgresInventory`](../server/src/inventory.rs) with a connection pool and
-an `InventoryPolicy`.
+an `InventoryPolicy`. Supply the matching catalog through
+`ServerExtensions::workspace_catalog` and leave `RUA_DATABASE_URL` unset.
 
 The server opens the transaction. Use the supplied connection for each check
 and write so permissions and assignments stay valid through commit.
