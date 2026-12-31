@@ -145,7 +145,7 @@ fn session_caller(state: &Workspaces, actor: &Actor, workspace_id: String) -> Se
     SessionCaller {
         workspace_id,
         account,
-        catalog: state.catalog.clone(),
+        policy: state.catalog.clone(),
     }
 }
 

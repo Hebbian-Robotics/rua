@@ -1,5 +1,4 @@
 use super::*;
-use crate::workspace_catalog::ViewerGrantJournal;
 use futures_util::FutureExt;
 use prost::Message;
 
@@ -18,8 +17,8 @@ async fn viewer_grants_survive_restart_and_have_one_recovery_owner() -> anyhow::
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("workspaces.sqlite3");
     let identity = "previous-session";
-    let grants = LocalViewerGrants::open(&path)?;
-    assert!(LocalViewerGrants::open(&path).is_err());
+    let grants = ViewerGrants::open(&path)?;
+    assert!(ViewerGrants::open(&path).is_err());
     for room in ["primary-room", "shared-room", "primary-room"] {
         grants
             .record(identity.into(), BTreeSet::from([room.into()]))
@@ -27,11 +26,11 @@ async fn viewer_grants_survive_restart_and_have_one_recovery_owner() -> anyhow::
     }
     let rooms = BTreeSet::from(["primary-room".into(), "shared-room".into()]);
     drop(grants);
-    let grants = LocalViewerGrants::open(&path)?;
+    let grants = ViewerGrants::open(&path)?;
     assert_eq!(grants.pending().await?, [(identity.to_owned(), rooms)]);
     grants.finish(identity.into()).await?;
     drop(grants);
-    assert_eq!(LocalViewerGrants::open(&path)?.pending().await?, []);
+    assert_eq!(ViewerGrants::open(&path)?.pending().await?, []);
     Ok(())
 }
 
@@ -92,7 +91,7 @@ async fn removals_revoke_shared_rooms_without_closing_the_primary_room() -> anyh
     let capacity = Arc::new(tokio::sync::Semaphore::new(2));
     let database = tempfile::tempdir()?;
     let database_path = database.path().join("workspaces.sqlite3");
-    LocalViewerGrants::open(&database_path)?
+    ViewerGrants::open(&database_path)?
         .record(
             "previous-session".into(),
             BTreeSet::from(["previous-room".into()]),
@@ -101,7 +100,7 @@ async fn removals_revoke_shared_rooms_without_closing_the_primary_room() -> anyh
     let runtime = tokio::runtime::Handle::current();
     let recovered = SharedCameraJournal::recover(
         &runtime,
-        Arc::new(LocalViewerGrants::open(&database_path)?),
+        Arc::new(ViewerGrants::open(&database_path)?),
         credentials.clone(),
     )
     .await?;
@@ -284,7 +283,7 @@ async fn connected_viewer_survives_original_deadline_but_lost_presence_expires()
     let database = tempfile::tempdir()?;
     let journal = SharedCameraJournal::recover(
         &tokio::runtime::Handle::current(),
-        Arc::new(LocalViewerGrants::open(
+        Arc::new(ViewerGrants::open(
             &database.path().join("workspaces.sqlite3"),
         )?),
         credentials.clone(),
@@ -370,7 +369,7 @@ async fn failed_removal_releases_capacity_only_after_confirmed_absence() -> anyh
     let database = tempfile::tempdir()?;
     let journal = SharedCameraJournal::recover(
         &tokio::runtime::Handle::current(),
-        Arc::new(LocalViewerGrants::open(
+        Arc::new(ViewerGrants::open(
             &database.path().join("workspaces.sqlite3"),
         )?),
         credentials.clone(),
@@ -434,7 +433,7 @@ async fn recovery_coalesces_abandoned_grants_and_waits_out_the_join_window() -> 
     );
     let server = tokio::spawn(async move { axum::serve(listener, routes).await });
     let database = tempfile::tempdir()?;
-    let grants = Arc::new(LocalViewerGrants::open(
+    let grants = Arc::new(ViewerGrants::open(
         &database.path().join("workspaces.sqlite3"),
     )?);
     // WHY: The incident involved 605 grants across 1,252 room assignments on 20 robots.
@@ -557,7 +556,7 @@ async fn recovery_removes_untracked_viewers_including_late_joins_but_keeps_curre
     );
     let server = tokio::spawn(async move { axum::serve(listener, routes).await });
     let database = tempfile::tempdir()?;
-    let grants = Arc::new(LocalViewerGrants::open(
+    let grants = Arc::new(ViewerGrants::open(
         &database.path().join("workspaces.sqlite3"),
     )?);
     let journal = SharedCameraJournal::recover(

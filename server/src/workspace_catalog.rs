@@ -1,16 +1,13 @@
 pub mod userinfo;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use hebbian_contracts::{
-    AccountTokenMetadata, AccountTokenScope, AssignWorkspaceControlGroupRequest,
-    ControllerDescriptor, UpdateWorkspaceMemberRequest, WorkspaceMembership,
-};
+use hebbian_contracts::{AccountTokenScope, WorkspaceMembership};
 use sqlx_postgres::PgConnection;
 use uuid::Uuid;
 
@@ -80,7 +77,7 @@ impl Actor {
 
 // INVARIANT: `robots` covers every visible workspace.
 #[derive(Default)]
-pub struct CatalogView {
+pub(crate) struct CatalogView {
     pub(crate) workspaces: Vec<WorkspaceMembership>,
     pub(crate) control_groups: Vec<CatalogControlGroup>,
     pub(crate) robots: Vec<RobotIdentity>,
@@ -88,7 +85,7 @@ pub struct CatalogView {
 
 // WHY: Spread the first periodic recheck across a burst without delaying revocation.
 #[must_use]
-pub fn first_recheck_delay() -> std::time::Duration {
+pub(crate) fn first_recheck_delay() -> std::time::Duration {
     let offset = Uuid::new_v4().as_u64_pair().1 % 1501;
     std::time::Duration::from_millis(500 + offset)
 }
@@ -99,7 +96,7 @@ pub struct RobotRoute {
     pub controller_id: String,
 }
 
-pub enum RobotLookup {
+pub(crate) enum RobotLookup {
     Found(RobotRoute),
     // WHY: A catalog-backed miss already has the assignments needed to check retirement.
     Missing(Option<CatalogView>),
@@ -201,8 +198,6 @@ pub trait WorkspaceIdentityVerifier: Send + Sync {
         &self,
         client: &reqwest::Client,
         token: &str,
-        client_id: &str,
-        allow_account_session: bool,
     ) -> anyhow::Result<Option<VerifiedWorkspaceIdentity>>;
 }
 
@@ -210,7 +205,7 @@ pub type WorkspaceIdentityFactory =
     fn(&IdentityVerifierConfiguration<'_>) -> anyhow::Result<Arc<dyn WorkspaceIdentityVerifier>>;
 
 pub type WorkspaceCatalogFactory =
-    fn(Option<WorkspaceIdentityKind>) -> anyhow::Result<Arc<dyn WorkspaceCatalog>>;
+    fn(Option<WorkspaceIdentityKind>) -> anyhow::Result<PostgresCatalog>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RobotAccess {
@@ -253,17 +248,12 @@ pub trait WorkspacePolicy: Send + Sync {
     async fn robot_access(&self, workspace: &str) -> anyhow::Result<RobotAccess>;
 
     // INVARIANT: A route must be visible to this principal in the same namespace.
-    async fn robot_route(&self, actor: &Actor, robot: Uuid) -> anyhow::Result<RobotLookup>;
+    async fn robot_route(&self, actor: &Actor, robot: Uuid) -> anyhow::Result<Option<RobotRoute>>;
 }
 
-pub fn postgres_catalog(
-    pool: sqlx_postgres::PgPool,
-    policy: Arc<dyn WorkspacePolicy>,
-) -> Arc<dyn WorkspaceCatalog> {
-    Arc::new(crate::database::Database::scoped_postgres(
-        pool,
-        crate::database::PostgresScope::Catalog(policy),
-    ))
+pub struct PostgresCatalog {
+    pub pool: sqlx_postgres::PgPool,
+    pub policy: Arc<dyn WorkspacePolicy>,
 }
 
 pub type CatalogWrite<T = ()> = Result<T, CatalogWriteError>;
@@ -290,129 +280,13 @@ impl IntoResponse for CatalogWriteError {
     }
 }
 
-#[async_trait]
-pub trait WorkspaceCatalog: Send + Sync {
-    fn can_create(&self, actor: &Actor) -> bool;
-
-    fn can_assign(&self, actor: &Actor) -> bool;
-
-    async fn view(
-        &self,
-        actor: &Actor,
-        controllers: &[ControllerDescriptor],
-    ) -> anyhow::Result<CatalogView>;
-
-    // INVARIANT: Return only a robot that would be visible in this actor's catalog.
-    async fn robot_route(
-        &self,
-        actor: &Actor,
-        controllers: &[ControllerDescriptor],
-        robot: Uuid,
-    ) -> anyhow::Result<RobotLookup> {
-        Ok(self.view(actor, controllers).await?.into_robot_route(robot))
-    }
-
-    async fn set_alias(
-        &self,
-        actor: &Actor,
-        workspace: Uuid,
-        robot: Uuid,
-        alias: &str,
-        controllers: &[ControllerDescriptor],
-    ) -> CatalogWrite;
-
-    async fn change_member_as(
-        &self,
-        actor: &Actor,
-        workspace: Uuid,
-        input: UpdateWorkspaceMemberRequest,
-    ) -> CatalogWrite;
-
-    async fn create_workspace_as(&self, actor: &Actor, name: &str) -> CatalogWrite<Uuid>;
-
-    async fn assign_control_group_as(
-        &self,
-        actor: &Actor,
-        workspace: Uuid,
-        input: AssignWorkspaceControlGroupRequest,
-        controllers: &[ControllerDescriptor],
-    ) -> CatalogWrite;
-
-    // WHY: A deployment can limit when a workspace uses its robots. The server asks
-    // before starting a session and every minute while one is open.
-    async fn robot_access(&self, _workspace: &str) -> anyhow::Result<RobotAccess> {
-        Ok(RobotAccess::Allowed)
-    }
-
-    // INVARIANT: A deployment with its own catalog keeps account tokens and
-    // viewer grants beside it, so a replaced server keeps both.
-    fn account_tokens(&self) -> Arc<dyn AccountTokenStore>;
-
-    // WHY: Opening a journal can require an exclusive lock. Only open it when
-    // shared cameras support viewer revocation.
-    fn viewer_grants(&self) -> anyhow::Result<Arc<dyn ViewerGrantJournal>>;
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
-pub struct TokenOwner {
-    pub issuer: String,
-    pub subject: String,
-}
-
-// INVARIANT: RUA generates the secret; a store keeps only its digest.
-#[derive(Clone, Debug)]
-pub struct NewAccountToken {
-    pub id: Uuid,
-    pub owner: TokenOwner,
-    pub label: String,
-    pub digest: [u8; 32],
-    pub scope: AccountTokenScope,
-    pub lifetime_seconds: i64,
-    // INVARIANT: The store refuses the token when the owner already holds this
-    // many unexpired tokens, in the same transaction as the insert.
-    pub active_limit: i64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TokenInsertion {
-    Inserted,
-    LimitReached,
-}
-
-#[async_trait]
-pub trait AccountTokenStore: Send + Sync {
-    async fn identify(
-        &self,
-        digest: [u8; 32],
-    ) -> anyhow::Result<Option<(TokenOwner, AccountTokenScope)>>;
-
-    // INVARIANT: Only unexpired tokens, soonest expiry first.
-    async fn list(&self, owner: TokenOwner) -> anyhow::Result<Vec<AccountTokenMetadata>>;
-
-    async fn insert(&self, token: NewAccountToken) -> anyhow::Result<TokenInsertion>;
-
-    // INVARIANT: Deleting a missing token succeeds.
-    async fn delete(&self, owner: TokenOwner, id: Uuid) -> anyhow::Result<()>;
-}
-
-// WHY: Viewer grants are kept until revoked, so a restarted server can revoke
-// grants it issued before stopping.
-#[async_trait]
-pub trait ViewerGrantJournal: Send + Sync {
-    async fn pending(&self) -> anyhow::Result<Vec<(String, BTreeSet<String>)>>;
-
-    async fn record(&self, identity: String, rooms: BTreeSet<String>) -> anyhow::Result<()>;
-
-    async fn finish(&self, identity: String) -> anyhow::Result<()>;
-}
-
 #[must_use]
-pub fn participant_error(status: StatusCode, detail: &str) -> Response {
+pub(crate) fn participant_error(status: StatusCode, detail: &str) -> Response {
     (status, Json(serde_json::json!({ "detail": detail }))).into_response()
 }
 
 #[must_use]
-pub fn workspace_unavailable() -> Response {
+pub(crate) fn workspace_unavailable() -> Response {
     participant_error(
         StatusCode::SERVICE_UNAVAILABLE,
         "Workspace service is unavailable",

@@ -12,8 +12,8 @@ mod tokens;
 mod viewers;
 
 use crate::workspace_catalog::{
-    AccountTokenStore, Actor, CatalogControlGroup, CatalogView, CatalogWrite, CatalogWriteError,
-    RobotIdentity, WorkspaceCatalog, WorkspaceCatalogFactory, workspace_unavailable,
+    Actor, CatalogControlGroup, CatalogView, CatalogWrite, CatalogWriteError, RobotIdentity,
+    WorkspaceCatalogFactory, workspace_unavailable,
 };
 use identity::Provider as WorkspaceIdentityProvider;
 
@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use crate::database::{Connection, Database as WorkspaceDatabase};
+use crate::database::{Connection, Database as WorkspaceDatabase, PostgresScope};
 use anyhow::Result;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
 use axum::http::{StatusCode, header, uri::Authority};
@@ -155,40 +155,31 @@ pub(super) fn configured_catalog(
     access: &Access,
     factory: Option<WorkspaceCatalogFactory>,
     database: Option<WorkspaceDatabase>,
-) -> Result<WorkspaceStores> {
-    let catalog: Arc<dyn WorkspaceCatalog> = if let Some(factory) = factory {
+) -> Result<WorkspaceDatabase> {
+    if let Some(factory) = factory {
         let identity = access.identity().map(WorkspaceIdentityProvider::kind);
-        factory(identity)?
-    } else {
-        // INVARIANT: A server without a catalog extension must never activate a different authorization store.
-        match std::env::var("RUA_WORKSPACE_CATALOG").as_deref() {
-            Ok("built-in") | Err(std::env::VarError::NotPresent) => {}
-            _ => anyhow::bail!("This server launcher only supports the built-in workspace catalog"),
-        }
-        let database = match database {
-            Some(database) => database,
-            None => WorkspaceDatabase::configured()?,
-        };
-        Arc::new(database)
-    };
-    Ok(WorkspaceStores {
-        tokens: catalog.account_tokens(),
-        catalog,
-    })
+        let catalog = factory(identity)?;
+        return Ok(WorkspaceDatabase::scoped_postgres(
+            catalog.pool,
+            PostgresScope::Catalog(catalog.policy),
+        ));
+    }
+    match std::env::var("RUA_WORKSPACE_CATALOG").as_deref() {
+        Ok("built-in") | Err(std::env::VarError::NotPresent) => {}
+        _ => anyhow::bail!("This server launcher only supports the built-in workspace catalog"),
+    }
+    match database {
+        Some(database) => Ok(database),
+        None => WorkspaceDatabase::configured(),
+    }
 }
 
 const DEFAULT_WORKSPACE: Uuid = Uuid::from_u128(0xfaef_996c_61c5_41f2_a47c_a075_54dd_05b0);
 
-pub(super) struct WorkspaceStores {
-    pub(super) catalog: Arc<dyn WorkspaceCatalog>,
-    tokens: Arc<dyn AccountTokenStore>,
-}
-
 #[derive(Clone)]
 struct Workspaces {
     directory: Directory,
-    tokens: Arc<dyn AccountTokenStore>,
-    catalog: Arc<dyn WorkspaceCatalog>,
+    catalog: Arc<WorkspaceDatabase>,
     event_sessions: Arc<session_limits::SessionLimits>,
     connection_sessions: Arc<session_limits::SessionLimits>,
     download_sessions: Arc<session_limits::SessionLimits>,
@@ -272,15 +263,14 @@ fn robot_routes(
 
 fn state(
     directory: Directory,
-    stores: WorkspaceStores,
+    catalog: WorkspaceDatabase,
     camera_journal: Option<Arc<hebbian_rua_server::web::SharedCameraJournal>>,
     limits: session_limits::ConcurrencyLimits,
 ) -> Workspaces {
     let limited = |limit| Arc::new(session_limits::SessionLimits::new(limit));
     Workspaces {
         directory,
-        tokens: stores.tokens,
-        catalog: stores.catalog,
+        catalog: Arc::new(catalog),
         event_sessions: limited(limits.event_streams),
         connection_sessions: limited(limits.robot_connections),
         download_sessions: limited(limits.downloads),
@@ -295,7 +285,7 @@ fn state(
 pub(super) fn routes(
     directory: Directory,
     access: Access,
-    stores: WorkspaceStores,
+    catalog: WorkspaceDatabase,
     camera_journal: Option<Arc<hebbian_rua_server::web::SharedCameraJournal>>,
     minimum: Option<semver::Version>,
     enrollment: Option<Arc<crate::run::enrollment::EnrollmentPool>>,
@@ -304,7 +294,7 @@ pub(super) fn routes(
         Default::default,
         WorkspaceIdentityProvider::concurrency_limits,
     );
-    let state = state(directory, stores, camera_journal, limits);
+    let state = state(directory, catalog, camera_journal, limits);
     match access {
         Access::Operator(access) => account_routes(tokens::TokenIssuer::Instance, enrollment)
             .merge(robot_routes(None, minimum))

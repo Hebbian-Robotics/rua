@@ -2,15 +2,12 @@ mod enrollment;
 mod robots;
 
 use crate::database::{Connection, params};
-use crate::workspace_catalog::{
-    AccountTokenStore, RobotAccess, RobotLookup, ViewerGrantJournal, WorkspaceCatalog,
-};
+use crate::workspace_catalog::RobotLookup;
 use anyhow::Result;
 use hebbian_contracts::{
     AssignWorkspaceControlGroupRequest, ControllerDescriptor, WorkspaceMembership, WorkspaceRole,
     WorkspaceSummary,
 };
-use std::sync::Arc;
 use uuid::Uuid;
 
 use super::{
@@ -66,48 +63,33 @@ async fn write_catalog<T: Send + 'static>(
     })
 }
 
-#[async_trait::async_trait]
-impl WorkspaceCatalog for WorkspaceDatabase {
-    fn account_tokens(&self) -> Arc<dyn AccountTokenStore> {
-        Arc::new(super::tokens::BuiltInAccountTokens(self.clone()))
-    }
-
-    fn viewer_grants(&self) -> Result<Arc<dyn ViewerGrantJournal>> {
-        Ok(Arc::new(crate::web::LocalViewerGrants::from_database(
-            self.clone(),
-        )?))
-    }
-
-    fn can_create(&self, actor: &Actor) -> bool {
+impl WorkspaceDatabase {
+    pub(super) fn can_create(&self, actor: &Actor) -> bool {
         self.workspace_policy()
             .map_or_else(|| actor.is_operator(), |policy| policy.can_create(actor))
     }
 
-    fn can_assign(&self, actor: &Actor) -> bool {
+    pub(super) fn can_assign(&self, actor: &Actor) -> bool {
         self.workspace_policy()
             .map_or_else(|| actor.is_operator(), |policy| policy.can_assign(actor))
     }
 
-    async fn robot_access(&self, workspace: &str) -> Result<RobotAccess> {
-        match self.workspace_policy() {
-            Some(policy) => policy.robot_access(workspace).await,
-            None => Ok(RobotAccess::Allowed),
-        }
-    }
-
-    async fn robot_route(
+    pub(super) async fn robot_route(
         &self,
         actor: &Actor,
         controllers: &[ControllerDescriptor],
         robot: Uuid,
     ) -> Result<RobotLookup> {
         if let Some(policy) = self.workspace_policy() {
-            return policy.robot_route(actor, robot).await;
+            return Ok(match policy.robot_route(actor, robot).await? {
+                Some(route) => RobotLookup::Found(route),
+                None => RobotLookup::Missing(None),
+            });
         }
         Ok(self.view(actor, controllers).await?.into_robot_route(robot))
     }
 
-    async fn view(
+    pub(super) async fn view(
         &self,
         actor: &Actor,
         controllers: &[ControllerDescriptor],
@@ -136,7 +118,7 @@ impl WorkspaceCatalog for WorkspaceDatabase {
         .await?
     }
 
-    async fn change_member_as(
+    pub(super) async fn change_member_as(
         &self,
         actor: &Actor,
         workspace: Uuid,
@@ -202,7 +184,11 @@ impl WorkspaceCatalog for WorkspaceDatabase {
         .await
     }
 
-    async fn create_workspace_as(&self, actor: &Actor, name: &str) -> CatalogWrite<Uuid> {
+    pub(super) async fn create_workspace_as(
+        &self,
+        actor: &Actor,
+        name: &str,
+    ) -> CatalogWrite<Uuid> {
         if !self.can_create(actor) {
             return Err(CatalogWriteError::Forbidden(
                 "Your account cannot create a workspace",
@@ -220,7 +206,7 @@ impl WorkspaceCatalog for WorkspaceDatabase {
         .await
     }
 
-    async fn assign_control_group_as(
+    pub(super) async fn assign_control_group_as(
         &self,
         actor: &Actor,
         workspace: Uuid,
@@ -278,7 +264,7 @@ impl WorkspaceCatalog for WorkspaceDatabase {
         .await
     }
 
-    async fn set_alias(
+    pub(super) async fn set_alias(
         &self,
         actor: &Actor,
         workspace: Uuid,

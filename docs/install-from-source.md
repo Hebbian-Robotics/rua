@@ -317,10 +317,10 @@ the verified identity.
 The built-in catalog uses the [server database](#choose-the-server-database).
 To enforce deployment-specific access rules, set
 `ServerExtensions::workspace_storage` to a
-[`WorkspaceStorage`](../server/src/entrypoint.rs). Its `catalog` factory can
-return [`postgres_catalog(pool, policy)`](../server/src/workspace_catalog.rs).
-Implement `WorkspacePolicy` to set up each transaction and authorize access.
-The catalog provides the account token store and viewer grant journal.
+[`WorkspaceStorage`](../server/src/entrypoint.rs). Its `catalog` factory returns
+[`PostgresCatalog`](../server/src/workspace_catalog.rs) with a connection pool
+and a `WorkspacePolicy` that sets up transactions and authorizes access.
+RUA manages membership, account tokens and viewer grants.
 Return `Ok(None)` from `inventory` to use the server database for hardware
 records, or [connect your inventory](controller-configuration.md#connect-your-inventory-and-workspace-catalog).
 

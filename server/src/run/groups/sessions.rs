@@ -18,7 +18,7 @@ use hebbian_rua_core::runtime::{
 };
 use hebbian_rua_server::recording::RecordingManager;
 use hebbian_rua_server::web_types::{Refusal, refusal};
-use hebbian_rua_server::workspace_catalog::{RobotAccess, WorkspaceCatalog};
+use hebbian_rua_server::workspace_catalog::RobotAccess;
 use tokio_stream::wrappers::ReceiverStream;
 
 use super::Group;
@@ -32,23 +32,36 @@ const IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 const ROBOT_ACCESS_DEADLINE: Duration = Duration::from_secs(10);
 const ACCESS_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 
+#[async_trait::async_trait]
+pub(super) trait RobotAccessPolicy: Send + Sync {
+    async fn robot_access(&self, workspace: &str) -> anyhow::Result<RobotAccess>;
+}
+
+#[async_trait::async_trait]
+impl RobotAccessPolicy for crate::database::Database {
+    async fn robot_access(&self, workspace: &str) -> anyhow::Result<RobotAccess> {
+        match self.workspace_policy() {
+            Some(policy) => policy.robot_access(workspace).await,
+            None => Ok(RobotAccess::Allowed),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct SessionCaller {
     pub(super) workspace_id: String,
     pub(super) account: Option<ClientAccount>,
-    pub(super) catalog: Arc<dyn WorkspaceCatalog>,
+    pub(super) policy: Arc<dyn RobotAccessPolicy>,
 }
 
 impl SessionCaller {
-    // WHY: A catalog that never answers must not block later connections
-    // or access checks on an open session.
     async fn robot_access(&self) -> anyhow::Result<RobotAccess> {
         tokio::time::timeout(
             ROBOT_ACCESS_DEADLINE,
-            self.catalog.robot_access(&self.workspace_id),
+            self.policy.robot_access(&self.workspace_id),
         )
         .await
-        .context("The workspace catalog took too long to answer")?
+        .context("The robot access check timed out")?
     }
 
     async fn ensure_access(&self) -> Result<(), String> {
