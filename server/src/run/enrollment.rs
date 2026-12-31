@@ -68,7 +68,7 @@ impl EnrollmentSlot {
     }
 }
 
-// The configuration login owns writes to the fleet. Its namespace constrains
+// INVARIANT: The configuration login owns writes to the fleet. Its namespace constrains
 // the rows visible to the same enrollment transaction used by every server.
 #[derive(Clone)]
 pub(crate) struct EnrollmentDatabase {
