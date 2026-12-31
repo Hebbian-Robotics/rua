@@ -20,8 +20,6 @@ export const REASONING_EFFORTS = [
 export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
 export const DEFAULT_REASONING_EFFORT: ReasoningEffort = "high";
 
-// CONSTRAINT: Gemini's thinking_level accepts xhigh only on these models
-// (https://ai.google.dev/gemini-api/docs/thinking).
 const GEMINI_XHIGH_MODELS = ["gemini-4-neon", "gemini-4-hydrogen"];
 
 export function unsupportedReasoningEffort(
@@ -42,9 +40,6 @@ export function unsupportedReasoningEffort(
   return `Reasoning effort xhigh is not supported by ${model}; use high, or a Gemini model that supports it (${GEMINI_XHIGH_MODELS.join(", ")})`;
 }
 
-// CONSTRAINT: Faster, pricier serving of the same model. OpenAI has fast and ultrafast
-// (service_tier); Anthropic has fast (speed); Gemini's nearest is its Priority
-// tier (service_tier: "priority"), offered here as fast.
 export const INFERENCE_MODES = ["standard", "fast", "ultrafast"] as const;
 export type InferenceMode = (typeof INFERENCE_MODES)[number];
 export const DEFAULT_INFERENCE_MODE: InferenceMode = "standard";
@@ -58,9 +53,6 @@ export const PROVIDER_INFERENCE_MODES: Record<
   gemini: ["standard", "fast"],
 };
 
-// CONSTRAINT: Only these models serve these modes
-// (https://developers.openai.com/api/docs/guides/ultrafast-mode and Anthropic's
-// fast mode docs). OpenAI fast and Gemini Priority cover their current models.
 const INFERENCE_MODE_MODELS: Partial<
   Record<`${Provider}:${InferenceMode}`, string[]>
 > = {

@@ -1,7 +1,7 @@
 # RUA TypeScript SDK
 
 Use the RUA TypeScript SDK to read robot state and control a running server
-from Node.js 26+ or a browser that supports
+from a [supported Node.js version](package.json) or a browser that supports
 [`Uint8Array.fromBase64()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Uint8Array/fromBase64).
 Install a released version with `pnpm add hebbian-rua`.
 Use ordinary Promises, callbacks, and `AbortSignal` with the public API.
@@ -18,7 +18,7 @@ coding-agent help with this SDK. It comes with the
 
 ## Read robot state
 
-Use the Node.js version in [`.nvmrc`](../.nvmrc) and the pnpm version in [`package.json`](../package.json).
+Use the [checkout toolchain](../docs/install-from-source.md).
 From the checkout root, install dependencies with `pnpm install --frozen-lockfile`.
 The snippet and runnable TypeScript examples use the SDK from this workspace.
 Start a server from the same checkout.

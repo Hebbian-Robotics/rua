@@ -93,14 +93,11 @@ function observationMessage(observation: Observation): ResponseInputItem {
   return { role: "user", content };
 }
 
-// CONSTRAINT: Responses history is chained by response ID; dropping old observation images
-// would require resending the history.
 export class OpenAIConversation implements ModelConversation {
   private readonly client: OpenAI;
   private readonly settings: ConversationSettings;
   private readonly tools: FunctionTool[];
   private previousResponseId: string | null = null;
-  // WHY: Routes every turn of this run to the same cache; the prefix is already stable.
   private readonly promptCacheKey = `hebbian-agent-${randomUUID()}`;
   private pendingInput: ResponseInputItem[];
 
@@ -123,7 +120,7 @@ export class OpenAIConversation implements ModelConversation {
   }
 
   async nextTurn(signal?: AbortSignal): Promise<ModelTurn | ModelRefusal> {
-    const { reasoningEffort } = this.settings;
+    const { inferenceMode, reasoningEffort } = this.settings;
     const request: ResponseCreateParamsNonStreaming = {
       model: this.settings.model,
       // CONSTRAINT: Instructions do not carry over a previous_response_id chain.
@@ -132,7 +129,6 @@ export class OpenAIConversation implements ModelConversation {
       ...(this.previousResponseId === null
         ? {}
         : { previous_response_id: this.previousResponseId }),
-      // CONSTRAINT: The server keeps the history and its reasoning items for previous_response_id.
       store: true,
       context_management: [{ type: "compaction" }],
       prompt_cache_key: this.promptCacheKey,
@@ -149,10 +145,8 @@ export class OpenAIConversation implements ModelConversation {
             tools: this.tools,
             reasoning: { effort: reasoningEffort, summary: "auto" },
           }),
-      // CONSTRAINT: Standard omits the field, leaving the project's default tier.
-      ...(this.settings.inferenceMode === "fast" ||
-      this.settings.inferenceMode === "ultrafast"
-        ? { service_tier: this.settings.inferenceMode }
+      ...(inferenceMode === "fast" || inferenceMode === "ultrafast"
+        ? { service_tier: inferenceMode }
         : {}),
     };
     let response = await this.client.responses.create(request, { signal });
