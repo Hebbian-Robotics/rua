@@ -4,6 +4,7 @@ import platform
 import shutil
 import subprocess
 import tempfile
+import tomllib
 from collections.abc import Generator, Iterable, Iterator
 from contextlib import contextmanager
 from enum import StrEnum
@@ -17,9 +18,11 @@ from rua_dev.so101_cli import stage_so101_cli
 from rua_dev.versions import check_release_versions
 
 
-def maturin_build_command(requirement: str) -> list[str]:
+def maturin_build_command(repository: Path) -> list[str]:
     if executable := os.environ.get("RUA_MATURIN"):
         return [executable, "build"]
+    with (repository / "pyproject.toml").open("rb") as manifest:
+        (requirement,) = tomllib.load(manifest)["build-system"]["requires"]
     return ["uvx", "--from", requirement, "maturin", "build"]
 
 
@@ -247,6 +250,7 @@ def build_component_wheel(
     check_release_versions(repository)
     output_directory = output_directory.resolve()
     common_arguments = [
+        *maturin_build_command(repository),
         "--locked",
         "--compatibility",
         "off",
@@ -256,7 +260,6 @@ def build_component_wheel(
     if component is WheelComponent.SDK:
         subprocess.run(
             [
-                *maturin_build_command("maturin>=1.12,<2"),
                 *common_arguments,
                 "--profile",
                 "python-extension",
@@ -267,7 +270,6 @@ def build_component_wheel(
         return
 
     build_arguments = [
-        *maturin_build_command("maturin>=1.7,<2"),
         *common_arguments,
         "--release",
     ]

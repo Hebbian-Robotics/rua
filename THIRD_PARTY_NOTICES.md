@@ -10,8 +10,8 @@ The stock `robots/so101/model/robot.urdf` and its original meshes come from the
 (commit `a758567c3978dfeefe282ede0500085a48fe8f78`), licensed under the Apache
 License 2.0. The URDF is `Simulation/SO101/so101_new_calib.urdf` with mesh paths
 flattened, and the meshes are quadric-decimated copies of its STL files. The
-license text is in [SO-101 model license](https://github.com/Hebbian-Robotics/so101/blob/e960c0bfa8aaf79e379afa0d7ce43bb849713db5/setup/assets/robot/so101/LICENSE.txt); the
-provenance is in [SO-101 model attribution](https://github.com/Hebbian-Robotics/so101/blob/e960c0bfa8aaf79e379afa0d7ce43bb849713db5/setup/assets/robot/so101/README.md).
+license text is in [SO-101 model license](https://github.com/Hebbian-Robotics/so101/blob/b3b5d7bc82def838e6a2f768dbea971a6147cdd0/setup/assets/robot/so101/LICENSE.txt); the
+provenance is in [SO-101 model attribution](https://github.com/Hebbian-Robotics/so101/blob/b3b5d7bc82def838e6a2f768dbea971a6147cdd0/setup/assets/robot/so101/README.md).
 
 ## Optional soft gripper and wrist-camera geometry
 
@@ -35,7 +35,7 @@ project.
 
 ## Recording schema
 
-The media companion uses [CompressedVideo.bin](https://github.com/Hebbian-Robotics/mcap-tools/blob/13e1dff44f941b9f419bfe3fd7445a092491fa18/crates/mcap-tools/schemas/CompressedVideo.bin) from `hebbian-mcap` for the protobuf descriptors of
+The media companion uses [CompressedVideo.bin](https://github.com/Hebbian-Robotics/mcap-tools/blob/7b8273a1ae9df7b24f15034c56fd64ac08d93904/crates/mcap-tools/schemas/CompressedVideo.bin) from `hebbian-mcap` for the protobuf descriptors of
 `foxglove.CompressedVideo` and `google.protobuf.Timestamp`. The checked-in
 descriptor is reproduced byte for byte with `protoc` 29.3 and `--include_imports`
 using these definitions from the [Foxglove SDK](https://github.com/foxglove/foxglove-sdk/blob/8dc7525eda8c9b8cbe1b64cc885a14452db832b5/schemas/proto/foxglove/CompressedVideo.proto)

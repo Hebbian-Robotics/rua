@@ -92,7 +92,7 @@ export async function observe(
     cameras: Object.fromEntries(
       Object.entries(captured.cameras).map(([name, jpeg]) => [
         name,
-        Buffer.from(jpeg).toString("base64"),
+        jpeg.toBase64(),
       ]),
     ),
   });

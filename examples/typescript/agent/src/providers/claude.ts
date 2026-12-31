@@ -4,10 +4,10 @@ import type {
   BetaMessage,
 } from "@anthropic-ai/sdk/resources/beta/messages";
 import type { RobotToolResult } from "hebbian-rua";
+import { ProviderResponseError } from "./errors.js";
 import {
   ANTHROPIC_MAX_OUTPUT_TOKENS,
   type ConversationSettings,
-  encodedJpeg,
   type ModelConversation,
   type ModelRefusal,
   type ModelTurn,
@@ -34,6 +34,10 @@ export function claudeUsage(response: BetaMessage): TokenUsage {
 }
 
 export function claudeTurn(response: BetaMessage): ModelTurn | ModelRefusal {
+  if (response.stop_reason === "schema_enforcement_failed")
+    throw new ProviderResponseError(
+      "Claude response failed schema enforcement",
+    );
   const usage = claudeUsage(response);
   if (response.stop_reason === "refusal") return { kind: "refusal", usage };
   return {
@@ -60,7 +64,7 @@ function observationBlocks(observation: Observation): BetaContentBlockParam[] {
           source: {
             type: "base64",
             media_type: "image/jpeg",
-            data: encodedJpeg(jpeg),
+            data: jpeg.toBase64(),
           },
         },
       ],

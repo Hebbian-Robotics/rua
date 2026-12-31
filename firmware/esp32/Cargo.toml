@@ -2,7 +2,6 @@
 name = "hebbian-rua-esp32"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.98"
 publish = false
 
 [workspace]
@@ -17,10 +16,10 @@ undocumented_unsafe_blocks = "deny"
 xiao-esp32s3 = []
 
 [dependencies]
-hebbian-rua-so101 = { git = "https://github.com/Hebbian-Robotics/so101", rev = "e960c0bfa8aaf79e379afa0d7ce43bb849713db5", default-features = false }
+hebbian-rua-so101 = { git = "https://github.com/Hebbian-Robotics/so101", rev = "b3b5d7bc82def838e6a2f768dbea971a6147cdd0", default-features = false }
 anyhow = "1"
-esp-idf-hal = "0.48.0"
-esp-idf-svc = "0.54.2"
+esp-idf-hal = "0.48.1"
+esp-idf-svc = "0.54.3"
 hebbian-rua-controller-cloud = { path = "../../controller-cloud" }
 hebbian-rua-controller = { path = "../../controller", default-features = false }
 prost = "0.14"
@@ -35,7 +34,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 ignored = ["embuild"]
 
 [build-dependencies]
-embuild = { version = "0.33.7", features = ["espidf"] }
+embuild = { version = "0.33.8", features = ["espidf"] }
 
 [profile.release]
 opt-level = "s"

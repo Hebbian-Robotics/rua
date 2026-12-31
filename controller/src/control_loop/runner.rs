@@ -755,11 +755,8 @@ impl<P: Plant> Runner<'_, P> {
         let start_next_began = Instant::now();
         // ROBOT-SAFETY: Power commands (Enable, Release, Shutdown) always run when idle;
         // dispatch_next_command blocks new motion jobs while a cycle or latched trip is active.
-        let restart_timer = if matches!(self.state.activity, Activity::Idle) {
-            self.dispatch_next_command(now, failure.as_ref())
-        } else {
-            false
-        };
+        let restart_timer = matches!(self.state.activity, Activity::Idle)
+            && self.dispatch_next_command(now, failure.as_ref());
         self.timings.start_next_seconds = start_next_began.elapsed().as_secs_f64();
         if let Some(hold) = self.startup_hold.take() {
             self.progress_enable(hold, feedback, now);

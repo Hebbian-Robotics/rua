@@ -68,9 +68,9 @@ jobs:
           directory="$(mktemp -d "$RUNNER_TEMP/lychee.XXXXXX")"
           curl --fail --silent --show-error --location --connect-timeout 10 --max-time 30 --retry 2 \
             --output "$directory/lychee.tar.gz" \
-            https://github.com/lycheeverse/lychee/releases/download/lychee-v0.24.2/lychee-x86_64-unknown-linux-musl.tar.gz
-          echo "73657a111819a30c47c08352896796f23d64e4eb2b3ed39b6d32149241566fc5  $directory/lychee.tar.gz" | sha256sum --check
-          tar -xzf "$directory/lychee.tar.gz" --strip-components=1 -C "$directory" "lychee-x86_64-unknown-linux-musl/lychee"
+            https://github.com/lycheeverse/lychee/releases/download/lychee-v0.25.0/lychee-x86_64-unknown-linux-gnu.tar.gz
+          echo "740b9737c542a8fb3f78e1c56542b72963b510c7183c2af15730d6f050d6481f  $directory/lychee.tar.gz" | sha256sum --check
+          tar -xzf "$directory/lychee.tar.gz" --strip-components=1 -C "$directory" "lychee-x86_64-unknown-linux-gnu/lychee"
           printf '%s\n' "$directory" >> "$GITHUB_PATH"
       - name: Check documentation links and anchors
         run: pnpm lint:doc-links
@@ -160,12 +160,12 @@ jobs:
       - name: Install Cargo dependency checkers
         run: |
           directory="$(mktemp -d "$RUNNER_TEMP/cargo-checkers.XXXXXX")"
-          archive="$(bash .github/scripts/cached_tool_archive.sh "48200087f54c55aabcd4db4af1e25742b49846c02a1b1bfa134711945b35b2e9" \
-            https://github.com/bnjbvr/cargo-machete/releases/download/v0.9.2/cargo-machete-v0.9.2-x86_64-unknown-linux-musl.tar.gz)"
-          tar -xzf "$archive" --strip-components=1 -C "$directory" "cargo-machete-v0.9.2-x86_64-unknown-linux-musl/cargo-machete"
-          archive="$(bash .github/scripts/cached_tool_archive.sh "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f" \
-            https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz)"
-          tar -xzf "$archive" --strip-components=1 -C "$directory" "cargo-deny-0.20.2-x86_64-unknown-linux-musl/cargo-deny"
+          archive="$(bash .github/scripts/cached_tool_archive.sh "785d381985140ffa172246d82089adeb7f2eb9c774d961c48f77a4494023afb5" \
+            https://github.com/bnjbvr/cargo-machete/releases/download/v0.10.1/cargo-machete-v0.10.1-x86_64-unknown-linux-musl.tar.gz)"
+          tar -xzf "$archive" --strip-components=1 -C "$directory" "cargo-machete-v0.10.1-x86_64-unknown-linux-musl/cargo-machete"
+          archive="$(bash .github/scripts/cached_tool_archive.sh "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c" \
+            https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz)"
+          tar -xzf "$archive" --strip-components=1 -C "$directory" "cargo-deny-0.22.3-x86_64-unknown-linux-musl/cargo-deny"
           printf '%s\n' "$directory" >> "$GITHUB_PATH"
       - run: uv run --no-sync rua-dev check-architecture
         if: needs.changes.outputs.rust_full == 'true'
@@ -212,15 +212,15 @@ jobs:
         if: needs.changes.outputs.rust_full == 'true'
         shell: bash
         run: |
-          version=0.9.148
+          version=0.9.155
           case "$RUNNER_OS" in
             Linux)
               target=x86_64-unknown-linux-gnu
-              checksum=223ba936714cc861a9cdedad5a8eb664dfdd69d6fbdf6cea6aa8184f523290dc
+              checksum=57a03a92e0777006803c182d1008645f63970ee1a6ccba205f06ae9971d3ded3
               ;;
             macOS)
               target=universal-apple-darwin
-              checksum=6c23b7fb4ca82c571fc8dfedbab45bfa773d45918f933170c85d21cd7f4b852b
+              checksum=af610191a52cf5a939385b49f5bdb2eea2800235a19ec71ea2a0e4e34fe0fec2
               ;;
             *) exit 1 ;;
           esac
@@ -470,8 +470,8 @@ jobs:
           archive="$directory/maturin.tar.gz"
           curl --fail --silent --show-error --location --connect-timeout 10 --max-time 30 --retry 2 \
             --output "$archive" \
-            https://github.com/PyO3/maturin/releases/download/v1.16.0/maturin-aarch64-unknown-linux-musl.tar.gz
-          echo "7b7321340805f90d65f138ba8831c789b706086153f1cfb97d915c5ac6ad6c4d  $archive" | sha256sum --check
+            https://github.com/PyO3/maturin/releases/download/v1.17.1/maturin-aarch64-unknown-linux-musl.tar.gz
+          echo "1080039bc3093a108270c75ca450258fb6cc4b4a3356384819657bfe00781de6  $archive" | sha256sum --check
           tar -xzf "$archive" -C "$directory" maturin
           echo "RUA_MATURIN=$directory/maturin" >> "$GITHUB_ENV"
       - name: Build the component wheel
@@ -496,7 +496,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          version: "0.13.6"
+          version: "0.14.0"
           python-version: "3.14"
           enable-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

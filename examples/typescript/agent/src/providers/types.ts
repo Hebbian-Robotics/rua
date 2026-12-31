@@ -171,10 +171,6 @@ export interface ConversationSettings {
   apiKey?: string;
 }
 
-export function encodedJpeg(jpeg: Uint8Array): string {
-  return Buffer.from(jpeg).toString("base64");
-}
-
 export function parsedJsonArguments(argumentsText: string): unknown {
   try {
     return JSON.parse(argumentsText) as unknown;

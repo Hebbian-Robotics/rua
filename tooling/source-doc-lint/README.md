@@ -1,6 +1,6 @@
 # Source Doc Lint
 
-Install the version used in RUA CI with Rust 1.98 or later and a C compiler:
+Install the version used in RUA CI with the [workspace toolchain](../../rust-toolchain.toml) and a C compiler:
 
 ```sh
 cargo install --git https://github.com/kstonekuan/source-doc-lint --tag v0.2.0 --locked

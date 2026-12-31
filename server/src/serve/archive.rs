@@ -50,11 +50,7 @@ impl RecordingArchiveStorage {
         let store = AmazonS3Builder::from_env()
             .with_bucket_name(bucket)
             .build()?;
-        Self::new(
-            Arc::new(store),
-            bucket.to_owned(),
-            prefix.strip_suffix('/').unwrap_or(prefix),
-        )
+        Self::new(Arc::new(store), bucket.to_owned(), prefix.trim_suffix('/'))
     }
 
     #[must_use]

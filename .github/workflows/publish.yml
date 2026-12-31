@@ -24,7 +24,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          version: "0.13.6"
+          version: "0.14.0"
           python-version: "3.14"
           enable-cache: false
       - name: Check package versions
@@ -94,7 +94,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          version: "0.13.6"
+          version: "0.14.0"
           python-version: "3.14"
           enable-cache: false
       - name: Load the pinned Rust toolchain
@@ -285,7 +285,7 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         if: matrix.os != 'ubuntu-24.04'
         with:
-          version: "0.13.6"
+          version: "0.14.0"
           python-version: "3.14"
           enable-cache: false
       - name: Attach the uv cache volume
@@ -508,7 +508,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          version: "0.13.6"
+          version: "0.14.0"
           enable-cache: false
       - name: Wait for the release on PyPI
         run: |

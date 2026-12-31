@@ -71,9 +71,7 @@ export class JobImages {
           throw new Error("Job image is missing retrieval times");
         return {
           camera: image.camera,
-          jpeg: Uint8Array.from(atob(image.frame.jpeg_base64), (byte) =>
-            byte.charCodeAt(0),
-          ),
+          jpeg: Uint8Array.fromBase64(image.frame.jpeg_base64),
           retrievedBetweenUnixSeconds: [started, finished],
           elapsedSeconds: image.elapsed_seconds,
           boundary: image.boundary,

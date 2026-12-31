@@ -366,9 +366,7 @@ function createRobotToolsCore(
             cameras: Object.fromEntries(
               Object.entries(capture.cameras).map(([name, frame]) => [
                 name,
-                Uint8Array.from(atob(frame.jpeg_base64), (character) =>
-                  character.charCodeAt(0),
-                ),
+                Uint8Array.fromBase64(frame.jpeg_base64),
               ]),
             ),
             missingOptionalCameras: capture.missing_optional_cameras,
