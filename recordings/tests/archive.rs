@@ -6,7 +6,7 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use object_store::local::LocalFileSystem;
-use recordings::{Error, RecordingArchive, RecordingLibrary, router};
+use recordings::{ArchiveNamespace, Error, RecordingArchive, RecordingLibrary, router};
 use tower::ServiceExt as _;
 
 #[tokio::test]
@@ -15,8 +15,13 @@ async fn completed_recording_can_be_replayed_off_box_within_its_scope()
     let objects = tempfile::tempdir()?;
     let spool = tempfile::tempdir()?;
     let store = Arc::new(LocalFileSystem::new_with_prefix(objects.path())?);
-    let left_archive = RecordingArchive::new(store.clone(), "staging/groups/left")?;
-    let right_archive = RecordingArchive::new(store, "staging/groups/right")?;
+    let groups = ArchiveNamespace::parse("staging/groups")?;
+    assert!(matches!(
+        groups.clone().join("left/recordings"),
+        Err(Error::InvalidArchiveLocation)
+    ));
+    let left_archive = groups.clone().join("left")?.open(store.clone());
+    let right_archive = groups.join("right")?.open(store);
     let recording = spool.path().join("recording.mcap");
     {
         let mut writer = mcap::Writer::new(std::fs::File::create(&recording)?)?;
