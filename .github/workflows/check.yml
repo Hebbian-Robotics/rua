@@ -265,6 +265,10 @@ jobs:
             cargo clippy --locked "${selection[@]}" --all-targets --all-features -- -D warnings
             cargo test --locked -p hebbian-rua-controller --no-default-features
             cargo test --locked -p hebbian-rua-core --no-default-features
+            if [[ -n "${RUA_TEST_POSTGRES_URL:-}" ]]; then
+              RUA_HISTORY_TEST_DATABASE_URL="$RUA_TEST_POSTGRES_URL" \
+                cargo test --locked -p hebbian-rua-core --lib -- runtime::history:: --ignored
+            fi
             if [[ "$RUNNER_OS" == Linux ]]; then
               cargo test --locked -p hebbian-rua-compiler
             fi

@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use sqlx_core::{query::query, raw_sql::raw_sql, transaction::Transaction};
-use sqlx_postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgSslMode, Postgres};
+use sqlx_postgres::{PgPool, PgPoolOptions, Postgres};
 use tokio::runtime::Runtime;
 
 use super::{Database, PostgresScope, SCHEMA};
@@ -32,7 +32,7 @@ pub fn pool(url: &str, limit: u32) -> Result<PgPool> {
         .idle_timeout(Duration::from_secs(60))
         .acquire_slow_threshold(Duration::from_millis(250))
         .acquire_timeout(Duration::from_secs(4))
-        .connect_lazy_with(options(url)?))
+        .connect_lazy_with(hebbian_rua_core::postgres::connection_options(url)?))
 }
 
 pub(crate) fn wait<T>(future: impl Future<Output = Result<T, sqlx_core::Error>>) -> Result<T> {
@@ -45,23 +45,6 @@ pub(crate) fn wait_for<T>(future: impl Future<Output = Result<T>>) -> Result<T> 
             .await
             .context("PostgreSQL operation timed out")?
     })
-}
-
-fn options(url: &str) -> Result<PgConnectOptions> {
-    let options = url
-        .parse::<PgConnectOptions>()
-        .map_err(|_| anyhow::anyhow!("Invalid PostgreSQL connection settings"))?;
-    let local = options
-        .get_host()
-        .parse::<std::net::IpAddr>()
-        .is_ok_and(|ip| ip.is_loopback());
-    Ok(
-        if local && matches!(options.get_ssl_mode(), PgSslMode::Disable) {
-            options
-        } else {
-            options.ssl_mode(PgSslMode::VerifyFull)
-        },
-    )
 }
 
 // INVARIANT: Serialize read-modify-write operations across all server processes,

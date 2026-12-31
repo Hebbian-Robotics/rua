@@ -131,6 +131,11 @@ fn server_command(database_url: &str) -> Command {
         ])
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    if !database_url.starts_with("sqlite://") {
+        command
+            .env("RUA_HISTORY_DATABASE_URL", database_url)
+            .env("RUA_HISTORY_NAMESPACE", "lab");
+    }
     command
 }
 

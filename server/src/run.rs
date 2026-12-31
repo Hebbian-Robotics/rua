@@ -9,7 +9,7 @@ use anyhow::{Context, ensure};
 use hebbian_contracts::{ConfigurationRevision, GroupConfiguration};
 use hebbian_rua_controller::control_link::Link;
 use hebbian_rua_controller::motion_authority::MotionAuthority;
-use hebbian_rua_core::runtime::{AssignmentCheck, JobRuntime};
+use hebbian_rua_core::runtime::{AssignmentCheck, JobRuntime, PostgresHistoryPool};
 use hebbian_rua_core::server_api::{self, HttpListener, HttpScope};
 use hebbian_rua_server::controller_grpc::ControllerActivation;
 use hebbian_rua_server::controller_supervisor;
@@ -362,7 +362,7 @@ type CurrentSession = Arc<dyn Fn() -> Option<hebbian_contracts::SessionId> + Sen
 
 #[derive(Clone)]
 struct ServerHistory {
-    pool: hebbian_rua_core::runtime::PostgresHistoryPool,
+    pool: PostgresHistoryPool,
     namespace: String,
 }
 
@@ -383,11 +383,10 @@ impl ServerHistory {
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
             "RUA_HISTORY_NAMESPACE must contain only letters, digits, or hyphens",
         );
-        let _runtime = runtime.enter();
-        Ok(Some(Self {
-            pool: hebbian_rua_core::runtime::PostgresHistoryPool::new(&database_url)?,
-            namespace,
-        }))
+        let pool = runtime
+            .block_on(PostgresHistoryPool::connect(&database_url))
+            .context("Open PostgreSQL history")?;
+        Ok(Some(Self { pool, namespace }))
     }
 }
 

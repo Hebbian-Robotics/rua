@@ -138,9 +138,15 @@ role named `rua`, with any required password supplied in `PGPASSWORD`.
 You can explicitly disable TLS on a numeric loopback address.
 
 ```sh
-RUA_DATABASE_URL='postgresql://rua@127.0.0.1:5432/rua?sslmode=disable' \
-  rua server start --local-only-no-remote-cameras
+export RUA_DATABASE_URL='postgresql://rua@127.0.0.1:5432/rua?sslmode=disable'
+export RUA_HISTORY_DATABASE_URL="$RUA_DATABASE_URL"
+export RUA_HISTORY_NAMESPACE=lab
+rua server start --local-only-no-remote-cameras
 ```
+
+This example stores [run and session history](recording.md#postgres-run-history)
+in the same database under `rua_history`. Omit both history settings to keep
+history in local SQLite files.
 
 Remote connections verify the certificate and hostname. Use the database
 server's DNS name and a trusted certificate. Store a URL containing credentials

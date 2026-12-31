@@ -998,12 +998,13 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires a TLS Postgres test database with the history migrations"]
+    #[ignore = "set RUA_HISTORY_TEST_DATABASE_URL to a disposable PostgreSQL database"]
     async fn concurrent_groups_can_reuse_task_and_event_ids() -> anyhow::Result<()> {
         use hebbian_contracts::{AgentHistoryEvent, AgentHistoryPayload, UnixNanos};
 
         let pool =
-            super::PostgresHistoryPool::new(&std::env::var("RUA_HISTORY_TEST_DATABASE_URL")?)?;
+            super::PostgresHistoryPool::connect(&std::env::var("RUA_HISTORY_TEST_DATABASE_URL")?)
+                .await?;
         let mut writers = tokio::task::JoinSet::new();
         for _ in 0..48 {
             let group = uuid::Uuid::new_v4().to_string();
@@ -1035,7 +1036,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires a TLS Postgres test database with the hosted history migrations"]
+    #[ignore = "set RUA_HISTORY_TEST_DATABASE_URL to a disposable PostgreSQL database"]
     async fn postgres_history_survives_reconnect_and_isolates_groups() -> anyhow::Result<()> {
         use hebbian_contracts::{AgentHistoryEvent, AgentHistoryPayload, UnixNanos};
         use std::sync::Arc;
@@ -1045,7 +1046,7 @@ mod tests {
         let separate_group = Arc::from(uuid::Uuid::new_v4().to_string());
         let original = uuid::Uuid::new_v4().to_string();
         let replacement = uuid::Uuid::new_v4().to_string();
-        let pool = super::PostgresHistoryPool::new(&url)?;
+        let pool = super::PostgresHistoryPool::connect(&url).await?;
         let history =
             JobHistory::open_postgres(&pool, group.clone(), crate::runtime::HistorySources::none());
         let isolated_history = JobHistory::open_postgres(
@@ -1077,7 +1078,7 @@ mod tests {
         drop(history);
 
         let history = JobHistory::open_postgres(
-            &super::PostgresHistoryPool::new(&url)?,
+            &super::PostgresHistoryPool::connect(&url).await?,
             group,
             crate::runtime::HistorySources::none(),
         );
@@ -1110,14 +1111,14 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires a TLS Postgres test database with the hosted history migrations"]
+    #[ignore = "set RUA_HISTORY_TEST_DATABASE_URL to a disposable PostgreSQL database"]
     async fn postgres_recognizes_retried_numeric_agent_events() -> anyhow::Result<()> {
         use hebbian_contracts::{AgentHistoryEvent, AgentHistoryPayload, UnixNanos};
 
         let url = std::env::var("RUA_HISTORY_TEST_DATABASE_URL")?;
         let group = std::sync::Arc::from(uuid::Uuid::new_v4().to_string());
         let history = JobHistory::open_postgres(
-            &super::PostgresHistoryPool::new(&url)?,
+            &super::PostgresHistoryPool::connect(&url).await?,
             group,
             crate::runtime::HistorySources::none(),
         );
@@ -1158,7 +1159,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires a TLS Postgres test database with the hosted history migrations"]
+    #[ignore = "set RUA_HISTORY_TEST_DATABASE_URL to a disposable PostgreSQL database"]
     async fn an_unconfirmed_reservation_is_recorded_as_not_dispatched() -> anyhow::Result<()> {
         use super::{HistoryStorage, postgres::ReservationState};
 
@@ -1166,7 +1167,7 @@ mod tests {
         let instance = uuid::Uuid::new_v4().to_string();
         let group = std::sync::Arc::from(uuid::Uuid::new_v4().to_string());
         let history = JobHistory::open_postgres(
-            &super::PostgresHistoryPool::new(&url)?,
+            &super::PostgresHistoryPool::connect(&url).await?,
             group,
             crate::runtime::HistorySources::none(),
         );
@@ -1239,14 +1240,14 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires a TLS Postgres test database with the hosted history migrations"]
+    #[ignore = "set RUA_HISTORY_TEST_DATABASE_URL to a disposable PostgreSQL database"]
     async fn a_blocked_postgres_checkpoint_returns_an_error_without_advancing() -> anyhow::Result<()>
     {
         let url = std::env::var("RUA_HISTORY_TEST_DATABASE_URL")?;
         let instance = uuid::Uuid::new_v4().to_string();
         let group: std::sync::Arc<str> = std::sync::Arc::from(uuid::Uuid::new_v4().to_string());
         let history = JobHistory::open_postgres(
-            &super::PostgresHistoryPool::new(&url)?,
+            &super::PostgresHistoryPool::connect(&url).await?,
             group.clone(),
             crate::runtime::HistorySources::none(),
         );

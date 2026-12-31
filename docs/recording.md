@@ -154,9 +154,17 @@ archive backend.
 
 ### Postgres run history
 
-To use a provisioned Postgres history schema, set `RUA_HISTORY_DATABASE_URL`
-and `RUA_HISTORY_NAMESPACE`. Use TLS, a dedicated credential and a distinct
-namespace per deployment. Each API group has separate history.
+Set `RUA_HISTORY_DATABASE_URL` to a PostgreSQL database and choose a stable
+`RUA_HISTORY_NAMESPACE` for each deployment. Use letters, digits and hyphens.
+The namespace and API group identify the history to reopen on restart.
+See [the server database example](install-from-source.md#choose-the-server-database)
+to store history and workspace data in one database.
+
+On first start, RUA creates the [history schema](../server-core/src/runtime/history/schema.sql)
+in a transaction. To run with a restricted login, apply that file once as
+the database owner. Grant the server role usage on `rua_history`, access to
+read and write its five tables, and usage on their sequences. The server
+can then open the existing tables without permission to create objects.
 
 ### History retention
 
