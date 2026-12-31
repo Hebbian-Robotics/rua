@@ -234,88 +234,29 @@ strong ETag for the desired revision. Use it in `If-Match` on mutations.
 A stale edit yields HTTP 412. Feedback, verification and camera updates do
 not change the desired ETag. Participant credentials cannot edit the group.
 
-## Integrate a hosted PostgreSQL configuration authority
+## Integrate an external inventory
 
-For standard self-hosted PostgreSQL, follow
-[Choose the server database](install-from-source.md#choose-the-server-database).
-Only deployments with an external inventory and operator approval system
-need this integration. Provision each group in the authority first.
-Set `RUA_CONFIGURATION_DATABASE_URL` and `RUA_CONFIGURATION_NAMESPACE`
-on the server and leave `RUA_DATABASE_URL` unset. Keep
-`RUA_MANAGEMENT_TOKEN` private to the management origin and its gateway.
-Remote database connections require verified TLS.
+The [built-in server database](install-from-source.md#choose-the-server-database)
+supports SQLite and PostgreSQL. If your service manages hardware assignments
+and operator approvals, its launcher can supply a factory through
+`ServerExtensions::inventory`. Return a
+[`PostgresInventory`](../server/src/inventory.rs) with a connection pool and
+an `InventoryPolicy`.
 
-The recommended operator entry point is an authenticated gateway. It
-authenticates the signed-in operator and supplies a short-lived proof for
-each apply and verify request. If the gateway exposes the API under
-`/v1/fleet`, use the gateway's bearer credential and prefix for every
-step, including plan and apply.
+The server opens the transaction. Use the supplied connection for each check
+and write so permissions and assignments stay valid through commit.
 
-```sh
-RUA_MANAGEMENT_TOKEN="$OPERATOR_SESSION" target/debug/rua configuration \
-  --api-url "$GATEWAY_ORIGIN" --api-prefix v1/fleet --group pair status
-```
+- In `begin`, scope the transaction to the deployment.
+- In `authorize_enrollment`, check who may reserve a controller. Only
+  pairing code redemption runs without an account or local operator.
+- In `lock_robot`, lock the controller assignment while the server records
+  the robot's composition.
+- In `approve`, verify the operator, target, requested change and expected
+  revision. Consume the proof exactly once, even for an unchanged controller
+  assignment. Return the resulting revision as JSON.
 
-The Rust equivalent is
-`ConfigurationClient::with_prefix(origin, &["v1", "fleet"], group, session)`.
-An approved plan is tied to its origin, prefix and group. Credentials stay
-out of the plan.
-
-A direct PostgreSQL integration needs a trusted issuer. Give the CLI its
-one-use proof through `RUA_CONFIGURATION_OPERATOR_PROOF` for the single
-apply or verify invocation, or call `client.with_operator_proof(&proof)?`
-in Rust. The client sends `X-Rua-Operator-Proof` only on those writes.
-Use a fresh proof for the next operation or retry. A caller-supplied
-operator name grants no authority. Missing or invalid authorization for
-a database write returns HTTP 403.
-
-### Database contract
-
-Expose the [configuration relations](../server/src/database/configuration.sql)
-in `rua_inventory`, scoped to one deployment. Read-only views work for
-controllers, groups and cameras. The authority provisions each initial group,
-so the server only reads `controller_id` and `revision_record` from
-`rua_group_configurations`. Keep retired controllers visible. The server
-derives the fleet generation by summing active and retired controller revisions.
-
-The server sets `rua.namespace` locally for each transaction and calls
-`rua_inventory.namespace()`. Check that the login owns this namespace.
-Apply the same protection to the views and writes independently of the
-setting. A mismatched login must fail even when the fleet is empty.
-
-For robot history, expose the current `workspace_robots(id, controller_id)`
-assignment, permit inserts into `rua_robot_records` and
-`rua_robot_corrections`, and allow the server to fill in missing composition
-or board information and retire a record. Preserve correction order.
-Implement `rua_inventory.lock_robot(controller text)` to serialize recording
-with external inventory changes until commit. Publish a new robot ID and
-retire aliases for the old composition in the same transaction.
-
-Provide the following operator functions in `rua_configuration`. Each returns
-the resulting JSONB [group](../contracts/src/server/configuration.rs),
-[controller](../contracts/src/server/controller_provisioning.rs) or
-[camera](../contracts/src/server/camera_registry.rs) revision.
-
-| Function | Arguments, in order |
-| --- | --- |
-| `commit_controller` | namespace text, controller text, expected revision bigint, provisioning jsonb, `p_proof` text |
-| `confirm_controller` | namespace text, controller text, expected revision bigint, provisioning jsonb, `p_proof` text |
-| `retire_controller` | namespace text, controller text, expected revision bigint, `p_proof` text |
-| `commit_group` | namespace text, group text, expected revision bigint, target jsonb, `p_proof` text |
-| `verify_group` | namespace text, group text, expected revision bigint, `p_proof` text |
-| `commit_camera` | namespace text, camera ID text, expected revision bigint, camera jsonb, `p_proof` text |
-
-Keep protected tables private. The server passes the credential by the
-argument name `p_proof`. Consume it in the transaction even for an
-unchanged target. For an identical controller assignment, `confirm_controller`
-checks the submitted document and returns the locked record unchanged.
-Bind each proof to the authenticated operator, intended change and
-expected revision. Recheck current access, reject expired or replayed
-proofs and derive the audit identity from the verified grant. Never use the
-proof itself as the author.
-
-Compare revisions under a lock. Keep the revision unchanged for an identical
-target and advance it once for a new target. Verification records the exact
-current revision and configuration. Report access denial as SQLSTATE
-`42501`, a stale revision as `40001`, an invalid binding as `22023` and an
-occupied device as `23505`.
+An authenticated gateway can supply the proof for each apply or verify
+request. For direct requests, set `RUA_CONFIGURATION_OPERATOR_PROOF` for
+one CLI invocation or use `ConfigurationClient::with_operator_proof` in Rust.
+The client sends `X-Rua-Operator-Proof` on the write. Obtain a fresh proof
+for each retry.

@@ -11,6 +11,7 @@ use hebbian_contracts::{
     AccountTokenMetadata, AccountTokenScope, AssignWorkspaceControlGroupRequest,
     ControllerDescriptor, UpdateWorkspaceMemberRequest, WorkspaceMembership,
 };
+use sqlx_postgres::PgConnection;
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -218,10 +219,34 @@ pub enum RobotAccess {
     Refused(String),
 }
 
-// WHY: A deployment can provide an indexed authorization lookup on the
-// session hot path and impose access limits without replacing catalog storage.
+// INVARIANT: The server owns the transaction. The policy binds its permissions
+// and supplies the inventory visible to the caller on that same connection.
 #[async_trait]
 pub trait WorkspacePolicy: Send + Sync {
+    // INVARIANT: The viewer recovery lock and the catalog use the same namespace.
+    fn namespace(&self) -> &str;
+
+    async fn begin(&self, connection: &mut PgConnection) -> anyhow::Result<()>;
+
+    async fn identify(&self, connection: &mut PgConnection, actor: &Actor) -> anyhow::Result<()>;
+
+    // INVARIANT: These checks admit requests. The transaction must enforce
+    // authorization against current grants before committing a change.
+    fn can_create(&self, actor: &Actor) -> bool;
+    fn can_assign(&self, actor: &Actor) -> bool;
+
+    async fn control_groups(
+        &self,
+        connection: &mut PgConnection,
+    ) -> anyhow::Result<Vec<CatalogControlGroup>>;
+
+    async fn robots(&self, connection: &mut PgConnection) -> anyhow::Result<Vec<RobotIdentity>>;
+
+    // INVARIANT: Expose only public refusals for policy-defined SQL states.
+    fn write_error(&self, _code: &str) -> Option<CatalogWriteError> {
+        None
+    }
+
     // INVARIANT: Updates and removals use the same canonical subject as sign-in.
     fn member_subject(&self, subject: &str) -> CatalogWrite<String>;
 
@@ -233,12 +258,10 @@ pub trait WorkspacePolicy: Send + Sync {
 
 pub fn postgres_catalog(
     pool: sqlx_postgres::PgPool,
-    namespace: String,
     policy: Arc<dyn WorkspacePolicy>,
 ) -> Arc<dyn WorkspaceCatalog> {
     Arc::new(crate::database::Database::scoped_postgres(
         pool,
-        namespace,
         crate::database::PostgresScope::Catalog(policy),
     ))
 }
@@ -270,6 +293,8 @@ impl IntoResponse for CatalogWriteError {
 #[async_trait]
 pub trait WorkspaceCatalog: Send + Sync {
     fn can_create(&self, actor: &Actor) -> bool;
+
+    fn can_assign(&self, actor: &Actor) -> bool;
 
     async fn view(
         &self,

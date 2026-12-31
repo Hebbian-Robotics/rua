@@ -309,10 +309,13 @@ verifies account credentials. RUA applies the workspace access policy to
 the verified identity.
 
 The built-in catalog uses the [server database](#choose-the-server-database).
-To enforce deployment-specific access rules, supply a catalog factory through
-`ServerExtensions::workspace_catalog`. The [shared PostgreSQL catalog](architecture.md#workspaces-and-robots)
-accepts a `WorkspacePolicy` and provides the account token store and viewer
-grant journal.
+To enforce deployment-specific access rules, supply a factory through
+`ServerExtensions::workspace_catalog` that returns
+[`postgres_catalog(pool, policy)`](../server/src/workspace_catalog.rs).
+Implement `WorkspacePolicy` to set up each transaction and authorize access.
+The catalog provides the account token store and viewer grant journal.
+A service that also manages hardware can
+[integrate its inventory](controller-configuration.md#integrate-an-external-inventory).
 
 Shared mode serves workspace inventory, membership, arm feedback, and
 controller commands and events. Controller-wide access requires permission to

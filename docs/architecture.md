@@ -43,44 +43,34 @@ The [built-in server database](install-from-source.md#choose-the-server-database
 uses SQLite by default. Self-hosters can point the server at plain PostgreSQL
 with `RUA_DATABASE_URL`. Both use the same schema and transactions for
 workspaces, access, controller provisioning, configuration revisions, hardware
-inventory and shared-camera viewer grants. During [experimental enrollment](robot-enrollment.md),
-the server reserves the listener, assigns the controller to a workspace and
-stores the pairing code in one transaction. The CLI and controller only need
-the server endpoint and their own credentials.
-
+inventory and shared-camera viewer grants.
 Profiles, models, calibration files and TLS keys remain on the server host.
-Running locally requires no cloud account. Deployments with a separate
-identity provider and physical inventory can reuse the server's
-[PostgreSQL catalog](../server/src/workspace_catalog.rs) through
-`postgres_catalog`. The service supplies a `WorkspacePolicy` for account ID
-normalization, live route authorization and access limits. The server owns
-membership changes, assignments, aliases, API tokens and viewer recovery.
-
-A restricted catalog login uses the same transaction queries against views in
-`rua_catalog`. Each transaction sets `rua.namespace` and checks
-`rua_catalog.namespace()` against the database login. Requests also set
-`rua.issuer` and `rua.subject` locally to the transaction. The views supply
-effective membership roles and enforce write permissions. A deployment can
-bind a physical arm to a controller role through `catalog_control_groups`
-and publish current robot identities through `catalog_robots`. A missing
-binding grants no access. Standalone PostgreSQL and SQLite need none of
-these views or login mappings.
+Running locally requires no cloud account.
 
 One API serves every robot. Robot operations live under
 `/v1/robots/{robot_id}`. Operator routes such as configuration and pairing live
 under `/v1/controllers/{controller_id}` and need the operator's credential.
-The server owns request handling, robot lookup and controller pairing.
-An embedding service can supply a workspace catalog, identity verifier and
-recording archive through `ServerExtensions`.
+The CLI and controller only need the server endpoint and their own credentials.
 
-The [enrollment transaction](../server/src/run/groups/workspaces/catalog/enrollment.rs)
-reserves a robot, checks the workspace assignment again before returning a
-pending code and redeems it once on the assigned listener. SQLite and
-PostgreSQL run the same queries. For a deployment with a separate PostgreSQL
-configuration login, that login calls `rua_enrollment.authorize` with its
-namespace, issuer and subject. The database exposes the eligible workspace
-and inventory rows through restricted views for the transaction. The
-workspace login never needs permission to provision a controller.
+During [experimental enrollment](robot-enrollment.md), the server reserves
+the listener, assigns the controller to a workspace and stores the pairing
+code in [one transaction](../server/src/run/groups/workspaces/catalog/enrollment.rs).
+The server rechecks the assignment before returning a pending code. The
+controller can redeem that code once on the assigned listener.
+
+A service embedding RUA can supply a workspace catalog, identity verifier,
+inventory and recording archive through [`ServerExtensions`](../server/src/entrypoint.rs).
+The server owns the transactions for membership changes, assignments,
+aliases, API tokens and viewer recovery. A service using PostgreSQL can
+customize access through these policies.
+
+- [`WorkspacePolicy`](../server/src/workspace_catalog.rs) scopes catalog
+  transactions, identifies the caller and determines which robots and
+  control groups they can access. The policy checks current permissions
+  for each route and enforces access on writes.
+- [`InventoryPolicy`](controller-configuration.md#integrate-an-external-inventory)
+  authorizes enrollment, locks hardware assignments and approves configuration
+  changes in the server's transaction.
 
 ## Job system, compiler and runtime
 

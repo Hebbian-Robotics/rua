@@ -21,26 +21,19 @@ use super::{
 // INVARIANT: Scope reads and writes in the same transaction as the
 // authorization decision. A pooled connection never keeps a caller identity.
 fn identify(connection: &Connection, actor: &Actor) -> Result<()> {
-    if connection.external_inventory() {
-        let (issuer, subject) = actor
-            .principal()
-            .ok_or_else(|| anyhow::anyhow!("Missing workspace principal"))?;
-        connection.query_row(
-            "SELECT set_config('rua.issuer', $1, true), set_config('rua.subject', $2, true)",
-            params![issuer, subject],
-            |_| Ok(()),
-        )?;
+    if let Some(policy) = connection.workspace_policy() {
+        connection.with_postgres(async |transaction| policy.identify(transaction, actor).await)?;
     }
     Ok(())
 }
 
 async fn write_catalog<T: Send + 'static>(
-    database: WorkspaceDatabase,
+    database: &WorkspaceDatabase,
     actor: &Actor,
     operation: impl FnOnce(&Connection, &Actor) -> Result<CatalogWrite<T>> + Send + 'static,
 ) -> CatalogWrite<T> {
     let actor = actor.clone();
-    run_database_operation(database, move |connection| {
+    run_database_operation(database.clone(), move |connection| {
         identify(connection, &actor)?;
         operation(connection, &actor)
     })
@@ -55,10 +48,14 @@ async fn write_catalog<T: Send + 'static>(
                 CatalogWriteError::Forbidden("Your account cannot make this workspace change")
             }
             Some("22023" | "22P02") => CatalogWriteError::Invalid("Invalid workspace change"),
-            Some("PT404") => CatalogWriteError::NotFound("Workspace, account, or arm unavailable"),
             Some("23505") => CatalogWriteError::Conflict("Workspace entry already exists"),
-            Some("PT409") => CatalogWriteError::Conflict("Arm is unavailable for assignment"),
             _ => {
+                if let Some(refusal) = database
+                    .workspace_policy()
+                    .and_then(|policy| policy.write_error(code.as_deref()?))
+                {
+                    return Err(refusal);
+                }
                 tracing::error!(
                     code = code.as_deref(),
                     "Workspace database operation failed"
@@ -82,11 +79,13 @@ impl WorkspaceCatalog for WorkspaceDatabase {
     }
 
     fn can_create(&self, actor: &Actor) -> bool {
-        if self.workspace_policy().is_some() {
-            matches!(actor, Actor::Account { .. })
-        } else {
-            actor.is_operator()
-        }
+        self.workspace_policy()
+            .map_or_else(|| actor.is_operator(), |policy| policy.can_create(actor))
+    }
+
+    fn can_assign(&self, actor: &Actor) -> bool {
+        self.workspace_policy()
+            .map_or_else(|| actor.is_operator(), |policy| policy.can_assign(actor))
     }
 
     async fn robot_access(&self, workspace: &str) -> Result<RobotAccess> {
@@ -147,7 +146,7 @@ impl WorkspaceCatalog for WorkspaceDatabase {
             input.subject = policy.member_subject(&input.subject)?;
         }
         let workspace = workspace.to_string();
-        write_catalog(self.clone(), actor, move |connection, actor| {
+        write_catalog(self, actor, move |connection, actor| {
             let Actor::Account { issuer, .. } = actor else {
                 return Ok(Err(CatalogWriteError::Forbidden("Sign in to manage workspace members")));
             };
@@ -210,7 +209,7 @@ impl WorkspaceCatalog for WorkspaceDatabase {
             ));
         }
         let name = name.to_owned();
-        write_catalog(self.clone(), actor, move |database, _| {
+        write_catalog(self, actor, move |database, _| {
             let id = database.query_row(
                 "INSERT INTO workspaces (id, name) VALUES ($1, $2) RETURNING id",
                 params![Uuid::new_v4().to_string(), name],
@@ -228,16 +227,10 @@ impl WorkspaceCatalog for WorkspaceDatabase {
         input: AssignWorkspaceControlGroupRequest,
         controllers: &[ControllerDescriptor],
     ) -> CatalogWrite {
-        let managed = self.workspace_policy().is_some();
-        let may_assign = if managed {
-            matches!(actor, Actor::Account { .. })
-        } else {
-            actor.is_operator()
-        };
-        if !may_assign {
+        if !self.can_assign(actor) {
             return Err(super::assignment_forbidden());
         }
-        if !managed
+        if self.workspace_policy().is_none()
             && !controllers.iter().any(|controller| {
                 controller
                     .control_group_ids
@@ -246,11 +239,11 @@ impl WorkspaceCatalog for WorkspaceDatabase {
         {
             return Err(CatalogWriteError::NotFound("Control group unavailable"));
         }
-        write_catalog(self.clone(), actor, move |database, _| {
+        write_catalog(self, actor, move |database, _| {
             let workspace_id = workspace.to_string();
             // WHY: An inventory authority checks organizer access before revealing
             // whether an assignment target exists, including offline arms.
-            if !managed
+            if database.workspace_policy().is_none()
                 && database
                     .query_optional(
                         "SELECT id FROM workspaces WHERE id = $1",
@@ -295,7 +288,7 @@ impl WorkspaceCatalog for WorkspaceDatabase {
     ) -> CatalogWrite {
         let controllers = controllers.to_vec();
         let alias = alias.to_owned();
-        write_catalog(self.clone(), actor, move |database, actor| {
+        write_catalog(self, actor, move |database, actor| {
             let workspace = workspace.to_string();
             let robot_id = robot_id.to_string();
             let view = catalog_view(database, actor, &controllers)?;
@@ -349,7 +342,7 @@ fn visible_workspaces(database: &Connection, actor: &Actor) -> Result<Vec<Worksp
     };
     // INVARIANT: Only the built-in operator can bypass membership. A scoped
     // deployment supplies effective roles even for instance administrators.
-    if actor.is_operator() && !database.external_inventory() {
+    if actor.is_operator() && !database.has_authority() {
         return database.query_all(
             "SELECT id, name, 'admin' FROM workspaces ORDER BY name, id",
             params![],

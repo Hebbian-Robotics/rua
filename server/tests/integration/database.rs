@@ -47,11 +47,7 @@ async fn exercise_postgres(mut url: Url) -> Result<()> {
         .execute(&mut connection)
         .await?;
     url.set_path(&name);
-    let result = async {
-        exercise_server(url.as_str()).await?;
-        check_unchanged_approval(url.as_str()).await
-    }
-    .await;
+    let result = exercise_server(url.as_str()).await;
     raw_sql(AssertSqlSafe(format!("DROP DATABASE {name} WITH (FORCE)")))
         .execute(&mut connection)
         .await?;
@@ -61,7 +57,6 @@ async fn exercise_postgres(mut url: Url) -> Result<()> {
 struct Server {
     process: tokio::process::Child,
     api: RuaApi,
-    token: String,
     _directory: tempfile::TempDir,
 }
 
@@ -87,7 +82,6 @@ impl Server {
         Ok(Self {
             process,
             api: RuaApi::open(&origin, Some(&token))?,
-            token,
             _directory: directory,
         })
     }
@@ -259,72 +253,5 @@ async fn exercise_server(database_url: &str) -> Result<()> {
         "Existing controller could be provisioned twice"
     );
     restarted.process.kill().await?;
-    Ok(())
-}
-
-// WHY: Reopen the original standalone records under a deployment that permits
-// one confirmation and no edits. A successful response alone cannot prove
-// that a no-op consumed the approval.
-async fn check_unchanged_approval(database_url: &str) -> Result<()> {
-    let mut connection = PgConnection::connect(database_url).await?;
-    raw_sql(
-        "ALTER SCHEMA rua_server RENAME TO rua_inventory;
-         CREATE SCHEMA rua_configuration;
-         CREATE FUNCTION rua_inventory.namespace() RETURNS text LANGUAGE sql AS
-            $$ SELECT current_setting('rua.namespace') $$;
-         CREATE FUNCTION rua_inventory.lock_robot(text) RETURNS void LANGUAGE sql AS
-            $$ SELECT pg_advisory_xact_lock(hashtextextended($1, 0)) $$;
-         CREATE TABLE approvals (controller text PRIMARY KEY, proof text NOT NULL);
-         INSERT INTO approvals VALUES ('main', 'reviewed');
-         CREATE FUNCTION rua_configuration.confirm_controller(
-            fleet text, target text, expected bigint, assignment jsonb, p_proof text
-         ) RETURNS jsonb LANGUAGE plpgsql AS $$
-         DECLARE saved jsonb;
-         BEGIN
-            DELETE FROM public.approvals a USING rua_inventory.rua_controllers c
-            WHERE fleet = 'lab' AND fleet = rua_inventory.namespace()
-                AND a.controller = target AND a.proof = p_proof AND c.controller_id = target
-                AND (c.record::jsonb->>'revision')::bigint = expected
-                AND c.record::jsonb->'provisioning' = assignment
-            RETURNING c.record::jsonb INTO saved;
-            IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
-            RETURN saved;
-         END $$;",
-    )
-    .execute(&mut connection)
-    .await?;
-    let mut command = server_command(database_url);
-    command
-        .env_remove("RUA_DATABASE_URL")
-        .env("RUA_CONFIGURATION_DATABASE_URL", database_url)
-        .env("RUA_CONFIGURATION_NAMESPACE", "lab");
-    let mut server = Server::start(&mut command).await?;
-    let original = server.api.get_controller("main").await?;
-    let client = reqwest::Client::new();
-    let endpoint = server.api.url().join("/v1/fleet/controllers/main")?;
-    let submit = || {
-        client
-            .put(endpoint.clone())
-            .bearer_auth(&server.token)
-            .header("if-match", "\"1\"")
-            .json(&original.provisioning)
-    };
-    ensure!(submit().send().await?.status() == 403);
-    let approved = || submit().header("x-rua-operator-proof", "reviewed");
-    let response = approved().send().await?;
-    ensure!(
-        response.status() == 200,
-        "Confirmation failed: {}",
-        response.status()
-    );
-    ensure!(
-        response
-            .json::<hebbian_contracts::ControllerProvisioningRevision>()
-            .await?
-            == original
-    );
-    ensure!(approved().send().await?.status() == 403);
-    ensure!(server.api.get_controller("main").await? == original);
-    server.process.kill().await?;
     Ok(())
 }

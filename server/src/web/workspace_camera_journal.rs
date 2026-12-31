@@ -253,11 +253,11 @@ impl JournalLock {
                 // before acquisition so the pool can never lend out this lock.
                 let (session, acquired) = postgres::wait(async {
                     let mut session = postgres_database.pool.acquire().await?.detach();
-                    let lock = match database.namespace() {
-                        Some(namespace) => query_scalar::<_, bool>(
+                    let lock = match database.workspace_policy() {
+                        Some(policy) => query_scalar::<_, bool>(
                             "SELECT pg_try_advisory_lock(hashtextextended('rua/viewer-grants/' || $1, 0))",
                         )
-                        .bind(namespace),
+                        .bind(policy.namespace()),
                         None => query_scalar::<_, bool>("SELECT pg_try_advisory_lock(1953853696, 2)"),
                     };
                     let acquired = lock.fetch_one(&mut session).await?;

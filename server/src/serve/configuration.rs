@@ -46,11 +46,7 @@ const DISCOVERED_CONTROLLER: &str = "main";
 fn read_server_configuration(path: &Path) -> anyhow::Result<(ServerConfiguration, PathBuf)> {
     let path =
         std::fs::canonicalize(path).with_context(|| format!("Cannot open {}", path.display()))?;
-    let document: serde_json::Value = crate::tools::read_json(&path)?;
-    reject_superseded_layout(&document)
-        .with_context(|| format!("Update {} for this server version", path.display()))?;
-    let configuration: ServerConfiguration = serde_json::from_value(document)
-        .with_context(|| format!("Cannot parse {}", path.display()))?;
+    let configuration: ServerConfiguration = crate::tools::read_json(&path)?;
     let directory = path
         .parent()
         .context("Server config has no parent directory")?;
@@ -59,29 +55,6 @@ fn read_server_configuration(path: &Path) -> anyhow::Result<(ServerConfiguration
         .as_ref()
         .map_or_else(|| directory.to_owned(), |files| directory.join(files));
     Ok((configuration, files_directory))
-}
-
-// WHY: Name the change for configuration keys this version no longer reads, rather
-// than reporting a generic unknown field.
-fn reject_superseded_layout(document: &serde_json::Value) -> anyhow::Result<()> {
-    for key in [
-        "controllers",
-        "arms",
-        "control_groups",
-        "shared_cameras",
-        "api_groups",
-        "cameras",
-        "usb_cameras",
-    ] {
-        if document.get(key).is_some() {
-            anyhow::bail!(
-                "server.json no longer describes controllers, control groups or cameras; remove {key}. \
-                 Provision each controller using `rua operator controllers apply` against a managed server. \
-                 See docs/controller-configuration.md"
-            );
-        }
-    }
-    Ok(())
 }
 
 // WHY: An unmanaged server runs the records in its database, or
@@ -206,13 +179,14 @@ fn read_settings(arguments: &ServeArguments) -> anyhow::Result<(ServerConfigurat
 pub(crate) fn check_setup(
     mut arguments: ServeArguments,
     mut web: WebSettings,
+    extensions: &crate::ServerExtensions,
 ) -> anyhow::Result<()> {
     let (settings, files_directory) = read_settings(&arguments)?;
     ensure!(
         !arguments.selection.is_explicit(),
         "A setup check uses controller records and cannot select a device"
     );
-    let store = Store::open()?;
+    let store = Store::open(extensions)?;
     let scratch = tempfile::tempdir()?;
     web.recordings_directory = scratch.path().join("recordings");
     arguments.trace_directory = Some(scratch.path().join("traces"));
@@ -253,7 +227,7 @@ fn enrollment_store(
     default_media_address: std::net::SocketAddr,
 ) -> anyhow::Result<EnrollmentDatabase> {
     let inventory = store.context("Robot enrollment requires a controller inventory")?;
-    let managed = inventory.database.namespace().is_some();
+    let managed = inventory.database.inventory_policy().is_some();
     ensure!(
         managed == extensions.workspace_catalog.is_some(),
         "Robot enrollment requires matching inventory and workspace catalog"
@@ -275,7 +249,7 @@ pub(crate) fn serve(
 ) -> anyhow::Result<()> {
     let (settings, files_directory) = read_settings(&arguments)?;
     let token = std::env::var_os("RUA_MANAGEMENT_TOKEN");
-    let source = Store::open()?;
+    let source = Store::open(&extensions)?;
     if token.is_none() {
         source.require_unmanaged()?;
     }

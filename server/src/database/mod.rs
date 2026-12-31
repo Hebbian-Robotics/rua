@@ -30,16 +30,11 @@ pub(crate) enum Database {
 
 pub(crate) struct PostgresDatabase {
     pub(crate) pool: sqlx_postgres::PgPool,
-    deployment: Option<Deployment>,
-}
-
-pub(crate) struct Deployment {
-    namespace: String,
-    scope: PostgresScope,
+    scope: Option<PostgresScope>,
 }
 
 pub(crate) enum PostgresScope {
-    Inventory,
+    Inventory(Arc<dyn crate::inventory::InventoryPolicy>),
     Catalog(Arc<dyn crate::workspace_catalog::WorkspacePolicy>),
 }
 
@@ -49,7 +44,7 @@ pub(crate) enum Connection<'database> {
     Sqlite(rusqlite::Transaction<'database>),
     Postgres(
         RefCell<Transaction<'static, Postgres>>,
-        Option<&'database Deployment>,
+        Option<&'database PostgresScope>,
     ),
 }
 
@@ -80,41 +75,60 @@ fn sqlite_connection(path: &Path) -> Result<rusqlite::Connection> {
 }
 
 impl Connection<'_> {
-    pub(crate) fn external_inventory(&self) -> bool {
+    pub(crate) fn has_authority(&self) -> bool {
         matches!(self, Self::Postgres(_, Some(_)))
-    }
-}
-
-impl Database {
-    pub(crate) fn scoped_postgres(
-        pool: sqlx_postgres::PgPool,
-        namespace: String,
-        scope: PostgresScope,
-    ) -> Self {
-        Self::Postgres(Arc::new(PostgresDatabase {
-            pool,
-            deployment: Some(Deployment { namespace, scope }),
-        }))
-    }
-
-    fn deployment(&self) -> Option<&Deployment> {
-        match self {
-            Self::Postgres(database) => database.deployment.as_ref(),
-            Self::Sqlite(_) => None,
-        }
-    }
-
-    pub(crate) fn namespace(&self) -> Option<&str> {
-        self.deployment()
-            .map(|deployment| deployment.namespace.as_str())
     }
 
     pub(crate) fn workspace_policy(
         &self,
     ) -> Option<&dyn crate::workspace_catalog::WorkspacePolicy> {
-        match &self.deployment()?.scope {
+        match self {
+            Self::Postgres(_, Some(PostgresScope::Catalog(policy))) => Some(policy.as_ref()),
+            Self::Sqlite(_) | Self::Postgres(..) => None,
+        }
+    }
+
+    // INVARIANT: An authority must operate on the transaction that owns the write.
+    pub(crate) fn with_postgres<T>(
+        &self,
+        operation: impl AsyncFnOnce(&mut sqlx_postgres::PgConnection) -> Result<T>,
+    ) -> Result<T> {
+        let Self::Postgres(transaction, Some(_)) = self else {
+            bail!("A PostgreSQL authority requires a scoped transaction");
+        };
+        let mut transaction = transaction.try_borrow_mut()?;
+        postgres::wait_for(operation(&mut transaction))
+    }
+}
+
+impl Database {
+    pub(crate) fn scoped_postgres(pool: sqlx_postgres::PgPool, scope: PostgresScope) -> Self {
+        Self::Postgres(Arc::new(PostgresDatabase {
+            pool,
+            scope: Some(scope),
+        }))
+    }
+
+    fn scope(&self) -> Option<&PostgresScope> {
+        match self {
+            Self::Postgres(database) => database.scope.as_ref(),
+            Self::Sqlite(_) => None,
+        }
+    }
+
+    pub(crate) fn inventory_policy(&self) -> Option<&dyn crate::inventory::InventoryPolicy> {
+        match self.scope()? {
+            PostgresScope::Inventory(policy) => Some(policy.as_ref()),
+            PostgresScope::Catalog(_) => None,
+        }
+    }
+
+    pub(crate) fn workspace_policy(
+        &self,
+    ) -> Option<&dyn crate::workspace_catalog::WorkspacePolicy> {
+        match self.scope()? {
             PostgresScope::Catalog(policy) => Some(policy.as_ref()),
-            PostgresScope::Inventory => None,
+            PostgresScope::Inventory(_) => None,
         }
     }
 
@@ -165,8 +179,7 @@ impl Database {
                 && metadata.uid() == nix::unistd::Uid::effective().as_raw(),
             "Use a regular SQLite file owned by the server user without hard links"
         );
-        // INVARIANT: Older workspace catalogs may be world-readable. Check
-        // the file format before tightening access to the merged database.
+        // INVARIANT: Verify the SQLite file signature before changing permissions on a nonempty file.
         if metadata.mode() & 0o077 != 0 {
             if metadata.len() > 0 {
                 let mut signature = [0; 16];
@@ -217,9 +230,9 @@ impl Database {
                 Connection::Sqlite(sqlite.transaction_with_behavior(behavior)?)
             }
             Self::Postgres(database) => {
-                let deployment = database.deployment.as_ref();
-                let transaction = postgres::begin(&database.pool, write, deployment)?;
-                Connection::Postgres(RefCell::new(transaction), deployment)
+                let scope = database.scope.as_ref();
+                let transaction = postgres::begin(&database.pool, write, scope)?;
+                Connection::Postgres(RefCell::new(transaction), scope)
             }
         };
         let result = operation(&connection)?;
