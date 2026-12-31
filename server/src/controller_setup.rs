@@ -301,15 +301,15 @@ fn install_control_group(
         }
     })?;
     input.trace_directory = hebbian_rua_controller::config::default_trace_directory();
-    // ROBOT-SAFETY: Check the assignment and current local calibration before
-    // a driver can bind its device. The driver must resolve the assigned serial.
+    // ROBOT-SAFETY: Check the assigned model, limits and enrolled calibration
+    // before the driver resolves any device supplied by the server.
     match binding {
         Some(EnrollmentBinding::StandIn) => ensure!(
             input.backend.is_none() && input.sim_plant.is_none(),
             "A stand-in enrollment cannot be assigned a hardware or simulator backend"
         ),
         Some(EnrollmentBinding::So101 { arm }) => {
-            crate::so101::validate_assignment(arm, &input).map_err(|_| {
+            crate::so101::verify_configuration(arm, &input).map_err(|_| {
                 anyhow::anyhow!("The assigned SO-101 does not match the enrolled hardware, profile or calibration")
             })?;
         }
@@ -330,6 +330,13 @@ fn install_control_group(
             shutdown: wait_for_usb,
         },
     )?;
+    if let Some(EnrollmentBinding::So101 { arm }) = binding {
+        // ROBOT-SAFETY: Binding only resolves a port. Check local calibration
+        // after the wait and before publishing a runnable configuration.
+        crate::so101::verify_local_setup(arm).map_err(|_| {
+            anyhow::anyhow!("Local SO-101 setup or calibration differs from the enrollment")
+        })?;
+    }
     let config_path = directory.join("arm.json");
     std::fs::write(&config_path, serde_json::to_vec(&input)?)?;
     Ok(config_path)

@@ -1,8 +1,8 @@
 mod enrollment;
 
 pub(crate) use enrollment::{
-    PROFILE_ASSETS, connected_enrollment, paired_configuration, validate_assignment,
-    validate_enrollment,
+    PROFILE_ASSETS, connected_enrollment, paired_configuration, validate_enrollment,
+    verify_configuration, verify_local_setup,
 };
 
 use std::path::Path;

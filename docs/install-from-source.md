@@ -205,7 +205,10 @@ RUA_DATABASE_URL="sqlite://$HOME/rua-lab.sqlite3" \
 recordings, change workspace assignments and claim enabled enrollment slots.**
 Restrict access to trusted devices with your firewall or private network.
 The server serves plain HTTP. For HTTPS, put a TLS proxy in front of it
-and restrict direct access to the server port.
+and restrict direct access to the server port. For a hostname or reverse
+proxy, set `RUA_UNAUTHENTICATED_ORIGIN=https://robots.example.com` on the
+server and preserve the original Host header. Include the port for a
+nonstandard port. Without that setting, use the listener's IP and port.
 
 On another computer on that network, set the server URL and check access.
 

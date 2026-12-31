@@ -167,28 +167,44 @@ async fn network_operator_can_manage_workspaces_but_cannot_bypass_fleet_or_brows
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
         .build()?;
-    for network_access in [false, true] {
+    for (network_access, published) in [(false, false), (true, false), (true, true)] {
         let directory = tempfile::tempdir()?;
         let mut command = empty_server_command(directory.path());
         let token = uuid::Uuid::new_v4().to_string();
         command.env("RUA_MANAGEMENT_TOKEN", &token);
+        command.env_remove("RUA_UNAUTHENTICATED_ORIGIN");
         if network_access {
             command.arg("--allow-unauthenticated");
+        }
+        if published {
+            command.env("RUA_UNAUTHENTICATED_ORIGIN", "https://robots.example.test");
         }
         let mut server = command.spawn()?;
         let mut output = BufReader::new(server.stderr.take().unwrap()).lines();
         let root = wait_for_http_address(&mut output).await?;
         let create = || {
-            client
+            let request = client
                 .post(format!("{root}/v1/workspaces"))
-                .header("Host", "robots.example.test")
-                .json(&serde_json::json!({"name":"Lab"}))
+                .json(&serde_json::json!({"name":"Lab"}));
+            if published || !network_access {
+                request.header("Host", "robots.example.test")
+            } else {
+                request
+            }
         };
         let response = create().send().await?;
         if network_access {
             assert_eq!(response.status(), StatusCode::CREATED);
             assert_eq!(response.headers()["cache-control"], "no-store");
             for denied in [
+                client
+                    .get(format!("{root}/v1/workspaces"))
+                    .header("Host", "unconfigured.example.test"),
+                client
+                    .get(format!("{root}/v1/workspaces"))
+                    .header("Host", "unconfigured.example.test")
+                    .header("Origin", "https://unconfigured.example.test"),
+                create().header("Origin", "http://robots.example.test"),
                 create().header("Origin", "https://untrusted.example.test"),
                 create().header("Sec-Fetch-Site", "cross-site"),
             ] {

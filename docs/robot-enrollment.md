@@ -55,7 +55,9 @@ file on the robot computer.
 On a [private network](install-from-source.md#share-a-server-without-sign-in),
 start the server with `--allow-unauthenticated` and the same enrollment
 settings, management token and controller root key as in the local example.
-Keep those secrets on the server. Use an HTTPS proxy for the API. Give the
+Keep those secrets on the server. Use an HTTPS proxy for the API, preserve
+the original Host header and set `RUA_UNAUTHENTICATED_ORIGIN=https://robots.example.com`
+on the server to match the public API address. Give the
 controller listener its own reachable HTTPS endpoint, trusted certificate
 and matching private key. The example's loopback addresses only work on
 the same computer.

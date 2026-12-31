@@ -41,10 +41,70 @@ use uuid::Uuid;
 
 use super::{Directory, participant_error};
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum OperatorAccess {
-    Loopback { port: u16 },
-    Network,
+    Loopback {
+        port: u16,
+    },
+    Network(SocketAddr),
+    Published {
+        authority: Authority,
+        origin: String,
+    },
+}
+
+impl OperatorAccess {
+    fn network(address: SocketAddr) -> Result<Self> {
+        let Some(value) = std::env::var_os("RUA_UNAUTHENTICATED_ORIGIN") else {
+            return Ok(Self::Network(address));
+        };
+        let url = reqwest::Url::parse(value.to_str().unwrap_or_default())?;
+        anyhow::ensure!(
+            matches!(url.scheme(), "http" | "https")
+                && url.host().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.path() == "/"
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "RUA_UNAUTHENTICATED_ORIGIN must be an HTTP or HTTPS origin"
+        );
+        let origin = url.origin().ascii_serialization();
+        let authority = origin
+            .parse::<axum::http::Uri>()?
+            .authority()
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("Missing public API host"))?;
+        Ok(Self::Published { authority, origin })
+    }
+
+    // INVARIANT: A browser can send matching Host and Origin for a DNS name
+    // controlled by another site. Check the host even for requests without Origin.
+    fn trusted_origin(&self, host: &Authority, peer: SocketAddr) -> Option<String> {
+        let ip = host
+            .host()
+            .trim_matches(['[', ']'])
+            .parse::<IpAddr>()
+            .ok()
+            .map(|ip| ip.to_canonical());
+        let port = host.port_u16().unwrap_or(80);
+        match self {
+            Self::Loopback { port: bound } => {
+                let local = host.host().eq_ignore_ascii_case("localhost")
+                    || ip.is_some_and(|ip| ip.is_loopback());
+                (local && port == *bound && peer.ip().to_canonical().is_loopback())
+                    .then(|| format!("http://{host}"))
+            }
+            Self::Network(bound) => {
+                let matches = ip.is_some_and(|ip| {
+                    bound.ip().is_unspecified() || ip == bound.ip().to_canonical()
+                }) || (host.host().eq_ignore_ascii_case("localhost")
+                    && peer.ip().to_canonical().is_loopback());
+                (matches && port == bound.port()).then(|| format!("http://{host}"))
+            }
+            Self::Published { authority, origin } => (authority == host).then(|| origin.clone()),
+        }
+    }
 }
 
 pub(super) enum Access {
@@ -74,7 +134,7 @@ impl Access {
             eprintln!(
                 "WARNING: Unauthenticated network access enabled on {address}. Anyone who can reach this API can control every robot, read recordings and change workspace assignments. Restrict access to trusted clients."
             );
-            return Ok(Self::Operator(OperatorAccess::Network));
+            return Ok(Self::Operator(OperatorAccess::network(address)?));
         }
         anyhow::ensure!(
             address.ip().to_canonical().is_loopback(),
@@ -307,32 +367,20 @@ async fn operator_access(
     else {
         return participant_error(StatusCode::BAD_REQUEST, "A valid Host header is required");
     };
-    if let OperatorAccess::Loopback { port } = access {
-        let local_host = host.host().eq_ignore_ascii_case("localhost")
-            || host
-                .host()
-                .trim_matches(['[', ']'])
-                .parse::<IpAddr>()
-                .is_ok_and(|ip| ip.to_canonical().is_loopback());
-        if !local_host
-            || host.port_u16().unwrap_or(80) != port
-            || !peer.ip().to_canonical().is_loopback()
-        {
-            return participant_error(
-                StatusCode::FORBIDDEN,
-                "This server accepts only local loopback callers",
-            );
-        }
-    }
-    // INVARIANT: Opening network access does not grant cross-origin browser access.
-    if headers.get_all(header::ORIGIN).iter().any(|origin| {
-        origin.as_bytes() != format!("http://{host}").as_bytes()
-            && !(matches!(access, OperatorAccess::Network)
-                && origin.as_bytes() == format!("https://{host}").as_bytes())
-    }) || headers
-        .get_all("sec-fetch-site")
+    let Some(expected_origin) = access.trusted_origin(&host, peer) else {
+        return participant_error(
+            StatusCode::FORBIDDEN,
+            "Use the server address or its configured origin",
+        );
+    };
+    if headers
+        .get_all(header::ORIGIN)
         .iter()
-        .any(|value| value == "cross-site")
+        .any(|origin| origin.as_bytes() != expected_origin.as_bytes())
+        || headers
+            .get_all("sec-fetch-site")
+            .iter()
+            .any(|value| value == "cross-site")
     {
         return participant_error(
             StatusCode::FORBIDDEN,

@@ -124,18 +124,18 @@ impl PinnedAssets {
     }
 }
 
-pub(crate) fn validate_assignment(
-    arm: &So101Enrollment,
-    input: &ControllerConfigInput,
-) -> Result<()> {
+pub(crate) fn verify_local_setup(arm: &So101Enrollment) -> Result<()> {
+    // INVARIANT: The driver has just resolved the enrolled serial. Read its
+    // registry entry after any USB wait, without probing the adapter twice.
+    let registered = selection::select_remote(None, arm.serial.as_str())?;
     ensure!(
-        connected_enrollment(arm.serial.as_str())? == *arm,
+        snapshot(&arm.serial, &registered.directory)? == *arm,
         "Local SO-101 setup changed since pairing"
     );
-    verify_configuration(arm, input)
+    Ok(())
 }
 
-pub(super) fn verify_configuration(
+pub(crate) fn verify_configuration(
     arm: &So101Enrollment,
     input: &ControllerConfigInput,
 ) -> Result<()> {
