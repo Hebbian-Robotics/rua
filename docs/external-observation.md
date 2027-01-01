@@ -165,9 +165,17 @@ left, right = await client.wait_for_source_frame(
 )
 ```
 
+```ts
+const [left, right] = await client.waitForSourceFrame(["left", "right"]);
+const next = await client.waitForSourceFrame(
+  ["left", "right"],
+  left.source_frame_id,
+);
+```
+
 The SDK discards buffered readings on missing labels, lost feedback,
-skipped updates or reconnects. It raises `TimeoutError` if no match arrives
-within 30 seconds. Use the readings for measurements and `await client.state()`
+skipped updates or reconnects. It raises `TimeoutError`, or
+`RuaTimeoutError` in TypeScript, if no match arrives within 30 seconds. Use the readings for measurements and `await client.state()`
 for current command status and interlocks.
 
 ## Wire protocol v1
