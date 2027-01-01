@@ -988,46 +988,42 @@ async fn installed_cli_refreshes_an_expired_session_once_for_concurrent_commands
         );
     let server = tokio::spawn(async move { axum::serve(listener, routes).await });
 
-    let run = |arguments: &[&str]| {
-        let mut command = tokio::process::Command::new(&rua);
-        command
-            .args(arguments)
-            .env("XDG_CONFIG_HOME", install.path().join("rua-config"))
-            .env_remove("RUA_API_TOKEN")
-            .env_remove("RUA_API_URL")
-            .env_remove("RUA_ROBOT")
-            .kill_on_drop(true);
-        async move {
-            Run {
-                output: tokio::time::timeout(Duration::from_secs(15), command.output())
-                    .await
-                    .expect("the CLI command finishes")
-                    .expect("the installed binary runs"),
-            }
-        }
-    };
-    // INVARIANT: A different loopback origin may accept anonymous requests. It must never
-    // receive or refresh credentials for the saved origin.
     let wrong_origin = format!("http://localhost:{}/", address.port());
-    let anonymous = run(&["control-groups", "list", "--api-url", &wrong_origin]).await;
+    let anonymous = run_signed_in_cli(
+        &rua,
+        install.path(),
+        &["control-groups", "list", "--api-url", &wrong_origin],
+    )
+    .await;
     assert_eq!(anonymous.code(), Some(1), "{:?}", anonymous.output);
     assert_eq!(anonymous.stderr_json()["error"]["status"], 401);
     assert!(!used_refresh.load(Ordering::Acquire));
     let (first, second) = tokio::join!(
-        run(&["control-groups", "list"]),
-        run(&["control-groups", "list"])
+        run_signed_in_cli(&rua, install.path(), &["control-groups", "list"]),
+        run_signed_in_cli(&rua, install.path(), &["control-groups", "list"])
     );
     for result in [first, second] {
         assert_eq!(result.code(), Some(0), "{:?}", result.output);
         assert_eq!(result.stdout_json()[0]["id"], "arm");
     }
     assert!(used_refresh.load(Ordering::Acquire));
-    assert_eq!(run(&["auth", "logout"]).await.code(), Some(0));
+    assert_eq!(
+        run_signed_in_cli(&rua, install.path(), &["auth", "logout"])
+            .await
+            .code(),
+        Some(0)
+    );
     assert!(!session_path.exists());
-    assert_eq!(run(&["control-groups", "list"]).await.code(), Some(3));
+    assert_eq!(
+        run_signed_in_cli(&rua, install.path(), &["control-groups", "list"])
+            .await
+            .code(),
+        Some(3)
+    );
     server.abort();
     Ok(())
 }
+
 fn write_saved_session(
     installation: &std::path::Path,
     api_origin: &str,
