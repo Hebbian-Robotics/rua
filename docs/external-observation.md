@@ -37,16 +37,24 @@ uv pip install --python .venv/bin/python \
 In a second terminal, change to the directory printed by `pwd`. Start the server.
 
 ```sh
-RUA_WORKSPACE_DATABASE="$PWD/workspaces.sqlite3" \
+umask 077
+openssl rand -hex 32 > operator-token
+RUA_MANAGEMENT_TOKEN="$(cat operator-token)" RUA_DATABASE_URL="sqlite://$PWD/rua.sqlite3" \
 .venv/bin/hebbian-rua-server serve \
   --profile-directory "$PWD/bench" \
   --work-directory "$PWD/work" \
   --config bench/server.json \
-  --configuration-directory bench/configuration \
   --local-only-no-remote-cameras
 ```
 
-In a third terminal in the same directory, start the controller with the
+In a third terminal in the same directory, register the controller once.
+
+```sh
+RUA_MANAGEMENT_TOKEN="$(cat operator-token)" RUA_API_URL=http://127.0.0.1:8792 \
+  .venv/bin/rua operator controllers apply main bench/configuration/controllers/main.json
+```
+
+When the server prints `Start controller`, start the controller with the
 observation socket selected on the robot host.
 
 ```sh

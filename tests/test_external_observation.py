@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import signal
 import subprocess
@@ -24,6 +25,7 @@ from hebbian_rua.client.contract.server_api import (
 from tests.fixture_server import (
     REPOSITORY_ROOT,
     ServerProcess,
+    seed_controller,
     wait_until_server_live,
 )
 from tests.fixture_wait import wait_until_async
@@ -192,6 +194,13 @@ def test_external_feedback_is_read_only_and_worker_loss_preserves_the_session(
 ) -> None:
     async def run(directory: Path) -> None:
         async with external_driver(directory) as driver:
+            database_path = directory / "rua.sqlite3"
+            seed_controller(
+                database_path,
+                json.loads(
+                    (directory / "configuration/controllers/main.json").read_text()
+                ),
+            )
             server = ServerProcess(
                 [
                     "--work-directory",
@@ -200,8 +209,6 @@ def test_external_feedback_is_read_only_and_worker_loss_preserves_the_session(
                     str(directory / "server.json"),
                     "--profile-directory",
                     str(directory),
-                    "--configuration-directory",
-                    str(directory / "configuration"),
                     "--local-only-no-remote-cameras",
                     "--http-address",
                     "127.0.0.1:0",
@@ -213,7 +220,7 @@ def test_external_feedback_is_read_only_and_worker_loss_preserves_the_session(
                     str(directory / "recordings"),
                 ],
                 executable=server_binary,
-                workspace_database=directory / "workspaces.sqlite3",
+                database_path=database_path,
             )
             try:
                 server.start_controller(directory / "work")

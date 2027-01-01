@@ -22,7 +22,6 @@ use hebbian_rua_server::workspace_catalog::RobotAccess;
 use tokio_stream::wrappers::ReceiverStream;
 
 use super::Group;
-use super::workspaces::Catalog;
 
 // WHY: A computer that loses power or its network never closes its stream, and a
 // proxy can hide that. Opening the next stream proves the client is still there.
@@ -30,18 +29,43 @@ const LIVE_STREAM_LIMIT: Duration = Duration::from_secs(60);
 // INVARIANT: A crash loses at most this much of an open session.
 const CONFIRMATION_INTERVAL: Duration = Duration::from_secs(60);
 const IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+const ROBOT_ACCESS_DEADLINE: Duration = Duration::from_secs(10);
 const ACCESS_CHECK_INTERVAL: Duration = Duration::from_secs(60);
+
+#[async_trait::async_trait]
+pub(super) trait RobotAccessPolicy: Send + Sync {
+    async fn robot_access(&self, workspace: &str) -> anyhow::Result<RobotAccess>;
+}
+
+#[async_trait::async_trait]
+impl RobotAccessPolicy for crate::database::Database {
+    async fn robot_access(&self, workspace: &str) -> anyhow::Result<RobotAccess> {
+        match self.workspace_policy() {
+            Some(policy) => policy.robot_access(workspace).await,
+            None => Ok(RobotAccess::Allowed),
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct SessionCaller {
     pub(super) workspace_id: String,
     pub(super) account: Option<ClientAccount>,
-    pub(super) catalog: Catalog,
+    pub(super) policy: Arc<dyn RobotAccessPolicy>,
 }
 
 impl SessionCaller {
+    async fn robot_access(&self) -> anyhow::Result<RobotAccess> {
+        tokio::time::timeout(
+            ROBOT_ACCESS_DEADLINE,
+            self.policy.robot_access(&self.workspace_id),
+        )
+        .await
+        .context("The robot access check timed out")?
+    }
+
     async fn ensure_access(&self) -> Result<(), String> {
-        match self.catalog.robot_access(&self.workspace_id).await {
+        match self.robot_access().await {
             Ok(RobotAccess::Allowed) => Ok(()),
             Ok(RobotAccess::Refused(message)) => Err(message),
             Err(error) => {
@@ -201,7 +225,7 @@ impl SessionService {
             else {
                 continue;
             };
-            match caller.catalog.robot_access(&caller.workspace_id).await {
+            match caller.robot_access().await {
                 Ok(RobotAccess::Allowed) => {}
                 Ok(RobotAccess::Refused(message)) => {
                     self.sessions.end_without_access(&session, message);

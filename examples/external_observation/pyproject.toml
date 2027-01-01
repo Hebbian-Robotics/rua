@@ -3,13 +3,13 @@ name = "rua-head-example"
 version = "0.1.0"
 description = "An independent, read-only two-axis head driver for RUA"
 requires-python = ">=3.12"
-dependencies = ["hebbian-rua==0.3.1"]
+dependencies = ["hebbian-rua==0.3.2"]
 
 [project.scripts]
 rua-head-example = "rua_head_example:main"
 
 [build-system]
-requires = ["uv_build>=0.13.6,<0.14"]
+requires = ["uv_build>=0.14.0,<0.15"]
 build-backend = "uv_build"
 
 [tool.uv]

@@ -9,7 +9,7 @@ dynamic = ["version"]
 # Maturin installs the binary on PATH. The wheel's data contains the profiles,
 # robot models, viewer and notices; media is distributed separately.
 [build-system]
-requires = ["maturin>=1.7,<2"]
+requires = ["maturin>=1.17.1,<2"]
 build-backend = "maturin"
 
 [tool.maturin]

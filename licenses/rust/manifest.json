@@ -49,8 +49,8 @@
     "name": "camera-capture-protocol",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "d596b2a447e09cdf3fb30993f96f1690c343bc53",
-    "directory": "sources/livekit-cameras-d596b2a447e0",
+    "commit": "102b506cfc1542c9abf466047e7892de96c774d4",
+    "directory": "sources/livekit-cameras-102b506cfc15",
     "files": [
       "LICENSE"
     ]
@@ -59,8 +59,8 @@
     "name": "camera-frame-store",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "d596b2a447e09cdf3fb30993f96f1690c343bc53",
-    "directory": "sources/livekit-cameras-d596b2a447e0",
+    "commit": "102b506cfc1542c9abf466047e7892de96c774d4",
+    "directory": "sources/livekit-cameras-102b506cfc15",
     "files": [
       "LICENSE"
     ]
@@ -69,8 +69,8 @@
     "name": "camera-media",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "d596b2a447e09cdf3fb30993f96f1690c343bc53",
-    "directory": "sources/livekit-cameras-d596b2a447e0",
+    "commit": "102b506cfc1542c9abf466047e7892de96c774d4",
+    "directory": "sources/livekit-cameras-102b506cfc15",
     "files": [
       "LICENSE"
     ]
@@ -79,8 +79,8 @@
     "name": "camera-recording",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "d596b2a447e09cdf3fb30993f96f1690c343bc53",
-    "directory": "sources/livekit-cameras-d596b2a447e0",
+    "commit": "102b506cfc1542c9abf466047e7892de96c774d4",
+    "directory": "sources/livekit-cameras-102b506cfc15",
     "files": [
       "LICENSE"
     ]
@@ -89,8 +89,8 @@
     "name": "cameras",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "d596b2a447e09cdf3fb30993f96f1690c343bc53",
-    "directory": "sources/livekit-cameras-d596b2a447e0",
+    "commit": "102b506cfc1542c9abf466047e7892de96c774d4",
+    "directory": "sources/livekit-cameras-102b506cfc15",
     "files": [
       "LICENSE"
     ]
@@ -144,6 +144,16 @@
     "license_text_source": "https://www.apache.org/licenses/LICENSE-2.0.txt"
   },
   {
+    "name": "libmimalloc-sys",
+    "version": "3.7.3",
+    "repository": "https://github.com/microsoft/mimalloc",
+    "commit": "b6d7aea7fb5715860553ed358d8beccab6de7902",
+    "directory": "sources/mimalloc-b6d7aea7fb57",
+    "files": [
+      "LICENSE"
+    ]
+  },
+  {
     "name": "libwebrtc",
     "version": "0.5.2",
     "repository": "https://github.com/livekit/rust-sdks",
@@ -156,10 +166,10 @@
   },
   {
     "name": "livekit",
-    "version": "0.13.0",
+    "version": "0.15.0",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "505e01afc625ccc18dd49ed6542d7afb8e74c772",
-    "directory": "sources/livekit-505e01afc625",
+    "commit": "3e9c6ef26537d11623a56729ffb56f42cccfe2a0",
+    "directory": "sources/livekit-3e9c6ef26537",
     "files": [
       "LICENSE",
       "NOTICE"
@@ -167,10 +177,10 @@
   },
   {
     "name": "livekit-api",
-    "version": "0.12.1",
+    "version": "0.12.3",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "505e01afc625ccc18dd49ed6542d7afb8e74c772",
-    "directory": "sources/livekit-505e01afc625",
+    "commit": "3e9c6ef26537d11623a56729ffb56f42cccfe2a0",
+    "directory": "sources/livekit-3e9c6ef26537",
     "files": [
       "LICENSE",
       "NOTICE"
@@ -180,8 +190,8 @@
     "name": "livekit-camera-frames",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "d596b2a447e09cdf3fb30993f96f1690c343bc53",
-    "directory": "sources/livekit-cameras-d596b2a447e0",
+    "commit": "102b506cfc1542c9abf466047e7892de96c774d4",
+    "directory": "sources/livekit-cameras-102b506cfc15",
     "files": [
       "LICENSE"
     ]
@@ -190,8 +200,8 @@
     "name": "livekit-camera-invite",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "d596b2a447e09cdf3fb30993f96f1690c343bc53",
-    "directory": "sources/livekit-cameras-d596b2a447e0",
+    "commit": "102b506cfc1542c9abf466047e7892de96c774d4",
+    "directory": "sources/livekit-cameras-102b506cfc15",
     "files": [
       "LICENSE"
     ]
@@ -200,8 +210,8 @@
     "name": "livekit-camera-publisher",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "d596b2a447e09cdf3fb30993f96f1690c343bc53",
-    "directory": "sources/livekit-cameras-d596b2a447e0",
+    "commit": "102b506cfc1542c9abf466047e7892de96c774d4",
+    "directory": "sources/livekit-cameras-102b506cfc15",
     "files": [
       "LICENSE"
     ]
@@ -210,8 +220,8 @@
     "name": "livekit-camera-recorder",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "d596b2a447e09cdf3fb30993f96f1690c343bc53",
-    "directory": "sources/livekit-cameras-d596b2a447e0",
+    "commit": "102b506cfc1542c9abf466047e7892de96c774d4",
+    "directory": "sources/livekit-cameras-102b506cfc15",
     "files": [
       "LICENSE"
     ]
@@ -220,18 +230,18 @@
     "name": "livekit-camera-room",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "d596b2a447e09cdf3fb30993f96f1690c343bc53",
-    "directory": "sources/livekit-cameras-d596b2a447e0",
+    "commit": "102b506cfc1542c9abf466047e7892de96c774d4",
+    "directory": "sources/livekit-cameras-102b506cfc15",
     "files": [
       "LICENSE"
     ]
   },
   {
     "name": "livekit-common",
-    "version": "0.2.2",
+    "version": "0.2.4",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "505e01afc625ccc18dd49ed6542d7afb8e74c772",
-    "directory": "sources/livekit-505e01afc625",
+    "commit": "3e9c6ef26537d11623a56729ffb56f42cccfe2a0",
+    "directory": "sources/livekit-3e9c6ef26537",
     "files": [
       "LICENSE",
       "NOTICE"
@@ -239,10 +249,10 @@
   },
   {
     "name": "livekit-data-stream",
-    "version": "0.3.2",
+    "version": "0.3.4",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "505e01afc625ccc18dd49ed6542d7afb8e74c772",
-    "directory": "sources/livekit-505e01afc625",
+    "commit": "3e9c6ef26537d11623a56729ffb56f42cccfe2a0",
+    "directory": "sources/livekit-3e9c6ef26537",
     "files": [
       "LICENSE",
       "NOTICE"
@@ -250,10 +260,10 @@
   },
   {
     "name": "livekit-datatrack",
-    "version": "0.3.2",
+    "version": "0.5.0",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "505e01afc625ccc18dd49ed6542d7afb8e74c772",
-    "directory": "sources/livekit-505e01afc625",
+    "commit": "3e9c6ef26537d11623a56729ffb56f42cccfe2a0",
+    "directory": "sources/livekit-3e9c6ef26537",
     "files": [
       "LICENSE",
       "NOTICE"
@@ -272,10 +282,10 @@
   },
   {
     "name": "livekit-protocol",
-    "version": "0.11.0",
+    "version": "0.13.0",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "505e01afc625ccc18dd49ed6542d7afb8e74c772",
-    "directory": "sources/livekit-505e01afc625",
+    "commit": "3e9c6ef26537d11623a56729ffb56f42cccfe2a0",
+    "directory": "sources/livekit-3e9c6ef26537",
     "files": [
       "LICENSE",
       "NOTICE"
@@ -294,10 +304,10 @@
   },
   {
     "name": "livekit-rpc",
-    "version": "0.4.2",
+    "version": "0.4.4",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "505e01afc625ccc18dd49ed6542d7afb8e74c772",
-    "directory": "sources/livekit-505e01afc625",
+    "commit": "3e9c6ef26537d11623a56729ffb56f42cccfe2a0",
+    "directory": "sources/livekit-3e9c6ef26537",
     "files": [
       "LICENSE",
       "NOTICE"
@@ -305,10 +315,10 @@
   },
   {
     "name": "livekit-signaling",
-    "version": "0.4.1",
+    "version": "0.4.3",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "505e01afc625ccc18dd49ed6542d7afb8e74c772",
-    "directory": "sources/livekit-505e01afc625",
+    "commit": "3e9c6ef26537d11623a56729ffb56f42cccfe2a0",
+    "directory": "sources/livekit-3e9c6ef26537",
     "files": [
       "LICENSE",
       "NOTICE"
@@ -316,10 +326,10 @@
   },
   {
     "name": "livekit-token",
-    "version": "0.6.1",
+    "version": "0.6.3",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "505e01afc625ccc18dd49ed6542d7afb8e74c772",
-    "directory": "sources/livekit-505e01afc625",
+    "commit": "3e9c6ef26537d11623a56729ffb56f42cccfe2a0",
+    "directory": "sources/livekit-3e9c6ef26537",
     "files": [
       "LICENSE",
       "NOTICE"
@@ -344,6 +354,16 @@
     "repository": "https://github.com/foxglove/mcap",
     "commit": "968de1453db8a5a39c538dfac5a2a81455dd050f",
     "directory": "sources/mcap-968de1453db8",
+    "files": [
+      "LICENSE"
+    ]
+  },
+  {
+    "name": "mimalloc",
+    "version": "3.7.3",
+    "repository": "https://github.com/microsoft/mimalloc",
+    "commit": "b6d7aea7fb5715860553ed358d8beccab6de7902",
+    "directory": "sources/mimalloc-b6d7aea7fb57",
     "files": [
       "LICENSE"
     ]
@@ -386,6 +406,17 @@
     "directory": "sources/nokhwa-2ea0883136a9",
     "files": [
       "LICENSE"
+    ]
+  },
+  {
+    "name": "oauth2",
+    "version": "5.1.0",
+    "repository": "https://github.com/ramosbugs/oauth2-rs",
+    "commit": "d46526774e61db79fcec231b7cce75cef194cd79",
+    "directory": "sources/oauth2-rs-d46526774e61",
+    "files": [
+      "LICENSE-APACHE",
+      "LICENSE-MIT"
     ]
   },
   {

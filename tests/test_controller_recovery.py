@@ -79,7 +79,9 @@ def test_controller_exits_if_server_dies_during_simulator_handshake(
         running_server.process.kill()
         assert running_server.controller is not None
         running_server.controller.wait(timeout=5)
-        assert simulator.recv(1) == b""
+        # WHY: Closing with unread hello bytes resets the Unix socket instead of sending EOF.
+        with contextlib.suppress(ConnectionResetError):
+            assert simulator.recv(1) == b""
 
 
 @pytest.mark.server
@@ -224,6 +226,10 @@ def test_second_server_cannot_overwrite_an_active_work_directory(
                 work_directory / "controllers" / "main" / f"{CONTROL_GROUP}.json"
             )
             original_config = config_path.read_bytes()
+            database_path = tmp_path / "second.sqlite3"
+            write_server_config(
+                tmp_path / "server.json", database_path, MUJOCO_PROFILE, "stand_in"
+            )
             second = subprocess.run(
                 [
                     str(server_binary),
@@ -231,12 +237,6 @@ def test_second_server_cannot_overwrite_an_active_work_directory(
                     "--local-only-no-remote-cameras",
                     "--config",
                     str(tmp_path / "server.json"),
-                    "--configuration-directory",
-                    str(
-                        write_server_config(
-                            tmp_path / "server.json", MUJOCO_PROFILE, "stand_in"
-                        )
-                    ),
                     "--http-address",
                     server.removeprefix("http://"),
                     "--media-address",
@@ -246,6 +246,7 @@ def test_second_server_cannot_overwrite_an_active_work_directory(
                     "--trace-directory",
                     str(tmp_path / "second-traces"),
                 ],
+                env=os.environ | {"RUA_DATABASE_URL": f"sqlite://{database_path}"},
                 capture_output=True,
                 text=True,
                 timeout=10,

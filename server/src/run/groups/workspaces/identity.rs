@@ -18,6 +18,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
 
+use crate::workspace_catalog::userinfo::{Audiences, UserInfoToken};
 use crate::workspace_catalog::{
     IdentityVerifierConfiguration, SignInClient, WorkspaceIdentityFactory, WorkspaceIdentityKind,
     WorkspaceIdentityVerifier, WorkspaceLoginProfile,
@@ -53,6 +54,7 @@ enum Verifier {
         client_id: String,
         secret: String,
     },
+    JwtUserInfo(Url),
     Extension(Arc<dyn WorkspaceIdentityVerifier>),
 }
 
@@ -61,6 +63,10 @@ impl Configuration {
         let config = self;
         Ok(match config.verifier.as_deref() {
             None | Some("introspection") => {
+                ensure!(
+                    !config.verifier_options.contains_key("userinfo_url"),
+                    "Set verifier to jwt_userinfo to use userinfo_url"
+                );
                 let url = provider_url(
                     config
                         .introspection_url
@@ -82,6 +88,18 @@ impl Configuration {
                     client_id,
                     secret,
                 }
+            }
+            Some("jwt_userinfo") => {
+                ensure!(
+                    config.introspection_url.is_none() && config.introspection_client_id.is_none(),
+                    "Configure either token introspection or JWT UserInfo"
+                );
+                let url = config
+                    .verifier_options
+                    .get("userinfo_url")
+                    .and_then(serde_json::Value::as_str)
+                    .context("Set userinfo_url")?;
+                Verifier::JwtUserInfo(provider_url(url)?)
             }
             Some(name) => {
                 ensure!(
@@ -123,22 +141,6 @@ pub(in super::super) struct Provider {
     cli_client_id: String,
     client_ip_header: Option<HeaderName>,
     concurrency_limits: ConcurrencyLimits,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Audiences {
-    One(String),
-    Many(Vec<String>),
-}
-
-impl Audiences {
-    fn includes(&self, required: &str) -> bool {
-        match self {
-            Self::One(value) => value == required,
-            Self::Many(values) => values.iter().any(|value| value == required),
-        }
-    }
 }
 
 #[derive(Deserialize)]
@@ -240,21 +242,7 @@ fn provider_url(value: &str) -> Result<Url> {
 }
 
 impl Provider {
-    pub(super) fn from_environment(
-        address: SocketAddr,
-        factory: Option<WorkspaceIdentityFactory>,
-    ) -> Result<Option<Self>> {
-        let Some(path) = std::env::var_os("RUA_WORKSPACE_OIDC_CONFIG") else {
-            return Ok(None);
-        };
-        ensure!(
-            address.ip().to_canonical().is_loopback(),
-            "Bind the shared workspace server to loopback behind an HTTPS reverse proxy"
-        );
-        Self::load(Path::new(&path), factory).map(Some)
-    }
-
-    fn load(path: &Path, factory: Option<WorkspaceIdentityFactory>) -> Result<Self> {
+    pub(super) fn load(path: &Path, factory: Option<WorkspaceIdentityFactory>) -> Result<Self> {
         let config: Configuration = serde_json::from_slice(&std::fs::read(path)?)
             .context("Invalid RUA workspace OIDC configuration")?;
         let api_url = provider_url(&config.api_url)?;
@@ -296,7 +284,9 @@ impl Provider {
             "OIDC scopes must include openid and use valid OAuth scope characters"
         );
         let login_profile = match &verifier {
-            Verifier::Introspection { .. } => WorkspaceLoginProfile::OpenIdConnect,
+            Verifier::Introspection { .. } | Verifier::JwtUserInfo(_) => {
+                WorkspaceLoginProfile::OpenIdConnect
+            }
             Verifier::Extension(verifier) => verifier.login_profile(),
         };
         let public_profile = match login_profile {
@@ -358,28 +348,36 @@ impl Provider {
 
     pub(super) fn kind(&self) -> WorkspaceIdentityKind {
         match self.verifier {
-            Verifier::Introspection { .. } => WorkspaceIdentityKind::Oidc,
+            Verifier::Introspection { .. } | Verifier::JwtUserInfo(_) => {
+                WorkspaceIdentityKind::Oidc
+            }
             Verifier::Extension(_) => WorkspaceIdentityKind::Extension,
         }
     }
 
-    async fn identify(&self, token: &str, client_id: &str) -> Result<Option<Actor>> {
+    async fn identify(&self, token: &str) -> Result<Option<Actor>> {
         let (url, verifier_client, secret) = match &self.verifier {
             Verifier::Introspection {
                 url,
                 client_id,
                 secret,
             } => (url, client_id, secret),
+            Verifier::JwtUserInfo(url) => {
+                let Some(candidate) = UserInfoToken::<serde::de::IgnoredAny>::parse(
+                    token,
+                    &self.issuer,
+                    &self.audience,
+                ) else {
+                    return Ok(None);
+                };
+                return Ok(candidate
+                    .verify(self.client.get(url.clone()), "sub")
+                    .await?
+                    .filter(|claims| claims.client_id.as_deref() == Some(&self.cli_client_id))
+                    .map(|claims| self.account_actor(claims.subject, claims.expires_at)));
+            }
             Verifier::Extension(verifier) => {
-                let credential_identity = verifier
-                    .verify(
-                        &self.client,
-                        token,
-                        client_id,
-                        client_id == self.cli_client_id,
-                    )
-                    .await?;
-                let Some(identity) = credential_identity else {
+                let Some(identity) = verifier.verify(&self.client, token).await? else {
                     return Ok(None);
                 };
                 let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
@@ -416,7 +414,7 @@ impl Provider {
         };
         if !status.active
             || status.iss.as_deref() != Some(&self.issuer)
-            || status.client_id.as_deref() != Some(client_id)
+            || status.client_id.as_deref() != Some(&self.cli_client_id)
             || !status.aud.is_some_and(|aud| aud.includes(&self.audience))
             || expires_at <= current_time
             || !status
@@ -433,7 +431,7 @@ impl Provider {
 
     pub(super) fn accepts_connected_apps(&self) -> bool {
         match &self.verifier {
-            Verifier::Introspection { .. } => false,
+            Verifier::Introspection { .. } | Verifier::JwtUserInfo(_) => false,
             Verifier::Extension(verifier) => verifier.accepts_connected_apps(),
         }
     }
@@ -570,20 +568,17 @@ impl Provider {
         workspaces: Option<&Workspaces>,
     ) -> std::result::Result<Option<Actor>, Response> {
         if !tokens::is_api_token(token) {
-            return self
-                .identify(token, &self.cli_client_id)
-                .await
-                .map_err(|_| {
-                    participant_error(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "Identity provider is unavailable",
-                    )
-                });
+            return self.identify(token).await.map_err(|_| {
+                participant_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Identity provider is unavailable",
+                )
+            });
         }
         let Some((workspaces, digest)) = workspaces.zip(self.token_issuer.digest(token)) else {
             return Ok(None);
         };
-        tokens::identify(workspaces.tokens.as_ref(), digest)
+        tokens::identify(&workspaces.catalog, digest)
             .await
             .map_err(|error| {
                 tracing::error!(%error, "Could not identify account API token");
@@ -730,11 +725,8 @@ mod tests {
             &self,
             _client: &Client,
             token: &str,
-            client_id: &str,
-            _allow_account_session: bool,
         ) -> Result<Option<crate::workspace_catalog::VerifiedWorkspaceIdentity>> {
             tokio::task::yield_now().await;
-            ensure!(client_id == "native-cli");
             let attempt = self.0.fetch_add(1, Ordering::Relaxed);
             let (subject, expires_at) = match token {
                 credential if credential.starts_with("participant-") => (credential, u64::MAX),
@@ -764,6 +756,7 @@ mod tests {
         configuration: &IdentityVerifierConfiguration<'_>,
     ) -> Result<Arc<dyn WorkspaceIdentityVerifier>> {
         ensure!(configuration.name == "test-provider");
+        ensure!(configuration.cli_client_id == "native-cli");
         ensure!(configuration.audience == "workspace");
         ensure!(configuration.issuer == "https://id.example");
         ensure!(configuration.options["project"] == "fixture");
@@ -787,6 +780,86 @@ mod tests {
             .to_string(),
         )?;
         Provider::load(&configuration, Some(test_verifier_factory))
+    }
+
+    #[tokio::test]
+    async fn jwt_userinfo_requires_the_issuer_to_confirm_the_exact_access_token() -> Result<()> {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let issuer = format!("http://{}", listener.local_addr()?);
+        let directory = tempfile::tempdir()?;
+        let configuration = directory.path().join("provider.json");
+        let mut config = json!({
+            "api_url": "http://127.0.0.1:8000",
+            "issuer": issuer,
+            "operator_subject": "operator",
+            "audience": "workspace",
+            "cli_client_id": "native-cli",
+            "verifier": "jwt_userinfo",
+            "userinfo_url": format!("{issuer}/userinfo"),
+        });
+        std::fs::write(&configuration, config.to_string())?;
+        let provider = Provider::load(&configuration, None)?;
+        assert!(!provider.accepts_connected_apps());
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        let claims = json!({
+            "iss": issuer, "aud": ["another", "workspace"], "sub": "operator",
+            "client_id": "native-cli", "exp": now + 60, "other": true,
+        });
+        let token = |claims: &serde_json::Value, signature: &str| {
+            let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
+            format!("header.{payload}.{signature}")
+        };
+        let other_tokens = [
+            ("client_id", json!("connected-app")),
+            ("client_id", json!(null)),
+            ("iss", json!("https://another.example")),
+            ("aud", json!("another")),
+            ("sub", json!("different")),
+            ("exp", json!(now)),
+            ("nbf", json!(now + 60)),
+        ]
+        .map(|(field, value)| {
+            let mut changed = claims.clone();
+            changed[field] = value;
+            (field, token(&changed, "valid"))
+        });
+        let valid = token(&claims, "valid");
+        let mut status_by_token = HashMap::from([
+            (valid.clone(), StatusCode::OK),
+            (token(&claims, "offline"), StatusCode::SERVICE_UNAVAILABLE),
+            (token(&claims, "redirect"), StatusCode::FOUND),
+        ]);
+        for (_, credential) in &other_tokens {
+            status_by_token.insert(credential.clone(), StatusCode::OK);
+        }
+        let router = Router::new().route(
+            "/userinfo",
+            get(move |headers: HeaderMap| async move {
+                let status = request_bearer(&headers)
+                    .and_then(|bearer| status_by_token.get(bearer).copied())
+                    .unwrap_or(StatusCode::UNAUTHORIZED);
+                (status, Json(json!({"sub":"operator"})))
+            }),
+        );
+        let fixture = tokio::spawn(async move { axum::serve(listener, router).await });
+        let identify = async |credential: String| provider.identify(&credential).await;
+        assert!(matches!(
+            identify(valid).await?,
+            Some(Actor::Account { operator: true, .. })
+        ));
+        for (field, credential) in other_tokens {
+            assert!(identify(credential).await?.is_none(), "{field}");
+        }
+        assert!(identify(token(&claims, "forged")).await?.is_none());
+        assert!(identify(token(&claims, "offline")).await.is_err());
+        assert!(identify(token(&claims, "redirect")).await.is_err());
+        config["introspection_url"] = json!(format!("{issuer}/introspect"));
+        std::fs::write(&configuration, config.to_string())?;
+        assert!(Provider::load(&configuration, None).is_err());
+        fixture.abort();
+        Ok(())
     }
 
     #[tokio::test]

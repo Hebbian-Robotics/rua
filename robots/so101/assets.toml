@@ -1,6 +1,6 @@
 # SO-101 source pin and per-file SHA-256 checksums.
 repository = "Hebbian-Robotics/so101"
-revision = "e960c0bfa8aaf79e379afa0d7ce43bb849713db5"
+revision = "b3b5d7bc82def838e6a2f768dbea971a6147cdd0"
 
 [directories]
 model = "setup/assets/robot/so101"

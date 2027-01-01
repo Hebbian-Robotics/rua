@@ -3,21 +3,17 @@ use std::path::PathBuf;
 
 #[derive(clap::Args)]
 pub(crate) struct ServeArguments {
-    /// JSON server configuration. Without controller records, discover a local device.
+    /// Static server settings. Set `RUA_DATABASE_URL` for PostgreSQL or a specific SQLite file.
     #[arg(long)]
     pub(crate) config: Option<PathBuf>,
-    /// Store each editable group revision locally. Set `RUA_MANAGEMENT_TOKEN` to enable management.
-    #[arg(long, env = "RUA_CONFIGURATION_DIRECTORY")]
-    pub(crate) configuration_directory: Option<PathBuf>,
     #[command(flatten)]
     pub(crate) selection: crate::controller_backend::discovery::SelectionArguments,
     /// Defaults to `$HEBBIAN_PROFILE_DIRECTORY`, else the installed or checkout
     /// robot catalog above the server binary or the working directory.
     #[arg(long)]
     pub(crate) profile_directory: Option<PathBuf>,
-    /// Serve the server HTTP API and event stream on this address.
-    #[arg(long, default_value = "127.0.0.1:8792")]
-    pub(crate) http_address: String,
+    #[command(flatten)]
+    pub(crate) http: HttpArguments,
     /// Serve camera snapshots and recordings (`hebbian-rua-media serve`) on this address.
     #[arg(long, default_value = "127.0.0.1:8781")]
     pub(crate) media_address: SocketAddr,
@@ -40,6 +36,17 @@ pub(crate) struct ServeArguments {
     /// How long your simulator may take to answer one step before the control group trips.
     #[arg(long, default_value_t = 5.0)]
     pub(crate) simulator_reply_seconds: f64,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct HttpArguments {
+    /// Serve the server HTTP API and event stream on this address.
+    #[arg(long, default_value = "127.0.0.1:8792")]
+    pub(crate) http_address: String,
+    /// Give every client that can reach the API operator access to all robots without signing in.
+    /// Use only on a trusted network. Cannot be combined with `RUA_WORKSPACE_OIDC_CONFIG`.
+    #[arg(long)]
+    pub(crate) allow_unauthenticated: bool,
 }
 
 fn parse_camera(text: &str) -> Result<(String, Option<String>), String> {

@@ -1,3 +1,4 @@
+import Anthropic from "@anthropic-ai/sdk";
 import { context, TraceFlags, trace } from "@opentelemetry/api";
 import {
   createRuaClient,
@@ -9,10 +10,6 @@ import {
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { commandRecord } from "../../../../typescript-client/tests/server-fakes.js";
 import { drive, type LoopConfig } from "../src/loop.js";
-import {
-  GeminiInteractionError,
-  OpenAIResponseError,
-} from "../src/providers/errors.js";
 import type { ToolSpec } from "../src/providers/types.js";
 import {
   type Received,
@@ -817,21 +814,35 @@ test("a refusal ends the run with the provider named", async () => {
   expect(span?.status.message).toBe("The model declined the task");
 });
 
-test.each([
-  new OpenAIResponseError("OpenAI response failed"),
-  new GeminiInteractionError("Gemini interaction failed"),
-])("a provider error ends the agent task", async (providerError) => {
-  const { result } = await runLoop([providerError]);
-  expect(result).toBe(
-    `Model provider error; loop stopped: ${providerError.message}`,
-  );
-  expect(
-    server.finishedSpans().find((span) => span.name === "chat anthropic")
-      ?.status,
-  ).toEqual({
-    code: "STATUS_CODE_ERROR",
-    message: providerError.message,
+test("a failed response ends the task and counts usage without publishing a turn", async () => {
+  const message = "Claude response failed schema enforcement";
+  const { result } = await runLoop([
+    { kind: "failed", message, usage: turn().usage },
+  ]);
+  expect(server.eventsOfType("model_turn")).toHaveLength(0);
+  expect(server.commands).toHaveLength(0);
+  expect(server.eventsOfType("run_finished")[0]).toMatchObject({
+    usage: { turns: 1, input_tokens: 10, output_tokens: 5 },
   });
+  expect(result).toBe(`Model provider error; loop stopped: ${message}`);
+  expect(
+    server.finishedSpans().find((span) => span.name === "chat anthropic"),
+  ).toMatchObject({
+    status: { code: "STATUS_CODE_ERROR", message },
+    attributes: {
+      "gen_ai.usage.input_tokens": 10,
+      "gen_ai.usage.output_tokens": 5,
+    },
+  });
+});
+
+test("a provider connection error stops the run without adding usage", async () => {
+  const { incomplete, result, usage } = await runLoop([
+    new Anthropic.APIConnectionError({ message: "Disconnected" }),
+  ]);
+  expect(incomplete).toBe(true);
+  expect(result).toBe("Model provider error; loop stopped: Disconnected");
+  expect(usage.turns).toBe(0);
 });
 
 test("an observation that went stale gets error results and a fresh observation, not a command", async () => {

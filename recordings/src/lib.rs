@@ -2,8 +2,8 @@ mod archive;
 mod library;
 mod routes;
 pub use archive::{
-    ArchiveEntry, ArchiveObserver, ArchiveReceipt, RecordingArchive, TraceArchive, TraceFormat,
-    archive_read_stream,
+    ArchiveEntry, ArchiveNamespace, ArchiveObserver, ArchiveReceipt, RecordingArchive,
+    TraceArchive, TraceFormat, archive_read_stream,
 };
 pub use hebbian_contracts::{Recording, Recordings};
 pub use library::{ArchiveStatus, RecordingLibrary};

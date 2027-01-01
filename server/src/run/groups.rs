@@ -34,7 +34,7 @@ pub(super) struct Group {
     provisioned: ControllerDescriptor,
     membership: crate::web::Membership,
     robot: std::sync::Mutex<Option<hebbian_contracts::RobotRecord>>,
-    recording: std::sync::Mutex<RobotRecording>,
+    installed_composition: std::sync::Mutex<Option<hebbian_contracts::Composition>>,
     cameras_deferred: AtomicBool,
     reported_board: Option<tokio::sync::watch::Receiver<Option<hebbian_contracts::BoardSerial>>>,
     pub(super) current: RwLock<Option<Installed>>,
@@ -46,13 +46,9 @@ pub(super) struct Group {
     draining: tokio::sync::watch::Sender<()>,
     telemetry: web::TelemetrySource,
     capabilities: web::MediaCapabilities,
+    camera_journal: Option<Arc<web::SharedCameraJournal>>,
     history: Option<super::ServerHistory>,
     recording_archive: Option<crate::RecordingArchiveFactory>,
-}
-
-struct RobotRecording {
-    installed: Option<hebbian_contracts::Composition>,
-    adopt: Option<hebbian_contracts::RobotId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -217,6 +213,9 @@ impl Installed {
                 move || sessions.open_session_id()
             }),
         )?;
+        if let Some(journal) = &group.camera_journal {
+            journal.recover_rooms(&group.runtime, &api.web);
+        }
         if let Some(activation) = activation {
             let check = activation.check;
             let maintenance = Arc::clone(&group.maintenance);
@@ -517,15 +516,15 @@ impl Group {
     // INVARIANT: Installs and board reports record under one lock, always from
     // the latest installed composition, so neither restores an older setup.
     fn record_robot(&self, installed: Option<hebbian_contracts::Composition>) {
-        let mut recording = self
-            .recording
+        let mut installed_composition = self
+            .installed_composition
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if installed.is_some() {
-            recording.installed = installed;
+            *installed_composition = installed;
         }
         let (Some((store, id)), Some(mut composition)) =
-            (&self.source, recording.installed.clone())
+            (&self.source, installed_composition.clone())
         else {
             return;
         };
@@ -539,10 +538,8 @@ impl Group {
         {
             composition.host = hebbian_contracts::HostIdentity::Board { serial };
         }
-        match store.record_robot(id, &composition, recording.adopt.as_ref()) {
+        match store.record_robot(id, &composition) {
             Ok(robot) => {
-                // INVARIANT: The catalog ID is offered until the first record exists.
-                recording.adopt = None;
                 *self
                     .robot
                     .lock()
@@ -611,6 +608,9 @@ impl Group {
                     })
                 {
                     old.stop_media(&self.runtime);
+                }
+                if let Some(journal) = &self.camera_journal {
+                    journal.recover_rooms(&self.runtime, &deployment.web);
                 }
                 old.mounted
                     .replace_shared_camera_grants(deployment.web.shared_cameras);
@@ -998,6 +998,8 @@ fn controller_scope(
 }
 
 pub(super) struct MountOptions {
+    pub(super) allow_unauthenticated: bool,
+    pub(super) database: Option<crate::database::Database>,
     pub(super) require_controller_membership: bool,
     pub(super) workspace_catalog: Option<WorkspaceCatalogFactory>,
     pub(super) workspace_identity: Option<WorkspaceIdentityFactory>,
@@ -1015,11 +1017,11 @@ pub(super) struct ControllerLifecycleManager {
     runtime: Handle,
     address: SocketAddr,
     capabilities: web::MediaCapabilities,
+    camera_journal: Option<Arc<web::SharedCameraJournal>>,
     management: Option<Arc<dyn Management>>,
     require_controller_membership: bool,
     history: Option<super::ServerHistory>,
     recording_archive: Option<crate::RecordingArchiveFactory>,
-    adoption: workspaces::Adoption,
 }
 
 impl ControllerLifecycleManager {
@@ -1049,10 +1051,7 @@ impl ControllerLifecycleManager {
                 robot_id: None,
             },
             robot: std::sync::Mutex::default(),
-            recording: std::sync::Mutex::new(RobotRecording {
-                installed: None,
-                adopt: self.adoption.existing_robot_id(&id)?,
-            }),
+            installed_composition: std::sync::Mutex::default(),
             cameras_deferred: AtomicBool::new(false),
             reported_board: match &deployment.group.deployment {
                 super::ControllerDeployment::Remote(remote) => {
@@ -1069,6 +1068,7 @@ impl ControllerLifecycleManager {
             draining: tokio::sync::watch::Sender::new(()),
             telemetry,
             capabilities: self.capabilities.clone(),
+            camera_journal: self.camera_journal.clone(),
             history: self.history.clone(),
             recording_archive: self.recording_archive.clone(),
         });
@@ -1144,24 +1144,40 @@ pub(super) fn mount(
     options: MountOptions,
 ) -> Result<(Router, Arc<ControllerLifecycleManager>)> {
     let MountOptions {
+        allow_unauthenticated,
+        database,
         require_controller_membership,
         workspace_catalog,
         workspace_identity,
         recording_archive,
     } = options;
-    let access = workspaces::Access::from_environment(address, workspace_identity)?;
-    let workspace_stores = workspaces::configured_catalog(runtime, &access, workspace_catalog)?;
+    let access =
+        workspaces::Access::from_environment(address, workspace_identity, allow_unauthenticated)?;
+    let enrollment = management.and_then(|store| store.enrollment());
+    let catalog = workspaces::configured_catalog(&access, workspace_catalog, database)?;
+    if let Some(pool) = &enrollment {
+        anyhow::ensure!(
+            pool.store.database.supports_enrollment_with(&catalog),
+            "Robot enrollment requires matching inventory and workspace catalog"
+        );
+    }
+    let camera_journal = match &access {
+        workspaces::Access::SharedIdentity(_) => {
+            recover_shared_camera_journal(runtime, capabilities, &catalog)?
+        }
+        workspaces::Access::Operator(_) => None,
+    };
     let fleet = Arc::new(Fleet::default());
     let controllers = Arc::new(ControllerLifecycleManager {
         fleet: Arc::clone(&fleet),
         runtime: runtime.clone(),
         address,
         capabilities: capabilities.clone(),
+        camera_journal: camera_journal.clone(),
         management: management.cloned(),
         require_controller_membership,
         recording_archive,
         history: super::ServerHistory::from_environment(runtime)?,
-        adoption: workspace_stores.adoption(),
     });
     let listener = health_routes().merge(
         Router::new()
@@ -1175,12 +1191,6 @@ pub(super) fn mount(
             )
             .with_state(Arc::clone(&fleet)),
     );
-    let camera_journal = match &access {
-        workspaces::Access::SharedIdentity(_) => {
-            recover_shared_camera_journal(runtime, capabilities, workspace_stores.viewer_grants())?
-        }
-        workspaces::Access::LocalOperator { .. } => None,
-    };
     let listener = match management {
         Some(store) => listener
             .merge(management::cameras::routes(store, Arc::clone(&fleet))?)
@@ -1191,9 +1201,10 @@ pub(super) fn mount(
         .merge(workspaces::routes(
             Directory(fleet),
             access,
-            workspace_stores,
+            catalog,
             camera_journal,
             client_version::minimum()?,
+            enrollment,
         ))
         .layer(axum::middleware::from_fn(crate::telemetry::trace_request));
     Ok((listener, controllers))
@@ -1202,7 +1213,7 @@ pub(super) fn mount(
 fn recover_shared_camera_journal(
     runtime: &Handle,
     capabilities: &web::MediaCapabilities,
-    stored: Option<Arc<dyn hebbian_rua_server::workspace_catalog::ViewerGrantJournal>>,
+    catalog: &crate::database::Database,
 ) -> Result<Option<Arc<web::SharedCameraJournal>>> {
     let web::MediaCapabilities::LiveKit { credentials, .. } = capabilities else {
         return Ok(None);
@@ -1210,31 +1221,10 @@ fn recover_shared_camera_journal(
     if !credentials.supports_viewer_revocation() {
         return Ok(None);
     }
-    let grants = if let Some(grants) = stored {
-        // WHY: Earlier servers kept viewer grants in the local workspace
-        // database. Moving them lets recovery revoke viewers connected before
-        // the server moved to an external catalog.
-        if let Some(path) = workspaces::database_path().filter(|path| path.exists()) {
-            let local = web::LocalViewerGrants::open(&path)?;
-            runtime.block_on(async {
-                use hebbian_rua_server::workspace_catalog::ViewerGrantJournal as _;
-                for (identity, rooms) in local.pending().await? {
-                    grants.record(identity.clone(), rooms).await?;
-                    local.finish(identity).await?;
-                }
-                anyhow::Ok(())
-            })?;
-        }
-        grants
-    } else {
-        let path = workspaces::database_path()
-            .context("Set RUA_WORKSPACE_DATABASE for shared camera recovery")?;
-        Arc::new(web::LocalViewerGrants::open(&path)?)
-    };
     runtime
         .block_on(web::SharedCameraJournal::recover(
             runtime,
-            grants,
+            Arc::new(web::ViewerGrants::from_database(catalog.clone())?),
             credentials.clone(),
         ))
         .map(Some)

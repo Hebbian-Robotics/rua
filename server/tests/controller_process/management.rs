@@ -80,50 +80,55 @@ fn stand_in(offset: f64) -> Value {
         "base_pose": {"position_meters":[0.0,offset,0.0], "yaw_radians":0.0}})
 }
 
-// WHY: Registers the camera bench publishes and pair watches, as an operator
-// would before starting the server. A port bench's saved configuration already
-// names makes it a USB camera.
-fn register_shared_camera(authority: &Path) -> Result<()> {
-    let port = std::fs::read(authority.join("bench.json"))
-        .ok()
-        .and_then(|saved| serde_json::from_slice::<Value>(&saved).ok())
-        .and_then(|saved| {
-            saved["configuration"]["cameras"]["overview"]["port"]
-                .as_str()
-                .map(str::to_owned)
-        });
+// WHY: A saved port means bench publishes a USB camera instead of an external stream.
+fn register_shared_camera(database_path: &Path) -> Result<()> {
+    use rusqlite::OptionalExtension;
+    let mut database = crate::controller_records::database(database_path)?;
+    let transaction = database.transaction()?;
+    let port: Option<String> = transaction
+        .query_row(
+            "SELECT revision_record ->> '$.configuration.cameras.overview.port'
+             FROM rua_group_configurations WHERE controller_id = 'bench'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
     let publisher = match port {
         Some(port) => json!({"kind": "usb", "controller": "bench", "port": port}),
         None => json!({"kind": "external", "controller": "bench"}),
     };
     let id = "f5c48248-c300-5b3b-bcdf-dffe6565de99";
-    let folder = authority.join("cameras").join(id);
-    std::fs::create_dir_all(&folder)?;
-    std::fs::write(
-        folder.join("1.json"),
-        serde_json::to_vec(&json!({
-            "id": id,
-            "revision": 1,
-            "camera": {"name": "overview", "publisher": publisher, "robots": ["bench", "pair"]}
-        }))?,
+    let revision = json!({
+        "id": id,
+        "revision": 1,
+        "camera": {"name": "overview", "publisher": publisher, "robots": ["bench", "pair"]}
+    });
+    transaction.execute(
+        "INSERT INTO rua_camera_revisions (camera_id, revision, record) VALUES (?1, 1, ?2)",
+        rusqlite::params![id, revision.to_string()],
     )?;
+    transaction.execute(
+        "INSERT INTO rua_cameras (camera_id, revision, name) VALUES (?1, 1, 'overview')",
+        [id],
+    )?;
+    transaction.commit()?;
     Ok(())
 }
 
 impl Server {
     async fn start(directory: &Path, remote: Option<std::net::SocketAddr>) -> Result<Self> {
-        Self::configured(directory, &directory.join("configurations"), remote, false).await
+        Self::configured(directory, &directory.join("rua.sqlite3"), remote, false).await
     }
 
     async fn configured(
         directory: &Path,
-        authority: &Path,
+        database_path: &Path,
         remote: Option<std::net::SocketAddr>,
         require_membership: bool,
     ) -> Result<Self> {
         Self::configured_with_camera_catalog(
             directory,
-            authority,
+            database_path,
             remote,
             require_membership,
             false,
@@ -134,7 +139,7 @@ impl Server {
 
     async fn configured_with_camera_catalog(
         directory: &Path,
-        authority: &Path,
+        database_path: &Path,
         remote: Option<std::net::SocketAddr>,
         require_membership: bool,
         shared_camera: bool,
@@ -154,8 +159,8 @@ impl Server {
         let settings = directory.join("server.json");
         std::fs::write(&settings, b"{}")?;
         let mut command = if shared_camera {
-            register_shared_camera(authority)?;
-            let mut command = server_command_with_media(&root, directory, authority);
+            register_shared_camera(database_path)?;
+            let mut command = server_command_with_media(&root, directory, database_path);
             command
                 .arg("--no-recording")
                 .env("LIVEKIT_URL", "http://127.0.0.1:1")
@@ -163,7 +168,7 @@ impl Server {
                 .env("LIVEKIT_API_SECRET", "fixture-secret");
             command
         } else {
-            server_command(&root, directory, authority)
+            server_command(&root, directory, database_path)
         };
         if let Some(address) = remote {
             let fixtures = root.join("server/tests/fixtures");
@@ -181,7 +186,7 @@ impl Server {
                 hex::encode((0u8..32).collect::<Vec<_>>()),
             );
         }
-        crate::controller_records::write(authority, &controllers)?;
+        crate::controller_records::write(database_path, &controllers)?;
         command.arg("--config").arg(&settings);
         let token = Uuid::new_v4().to_string();
         let mut child = command
@@ -604,24 +609,27 @@ async fn camera_edits_keep_an_enabled_controller_attached() -> Result<()> {
 #[tokio::test]
 async fn shared_camera_with_a_persisted_port_mounts_on_startup() -> Result<()> {
     let directory = tempfile::tempdir()?;
-    let configurations = directory.path().join("configurations");
-    std::fs::create_dir(&configurations)?;
-    std::fs::write(
-        configurations.join("bench.json"),
-        serde_json::to_vec(&json!({
-            "revision": 1,
-            "verified_revision": null,
-            "verified_configuration": null,
-            "configuration": {
-                "host": "camera-host",
-                "control_groups": {"spare": {}},
-                "cameras": {"overview": {"port": "usb-overview"}}
-            }
-        }))?,
+    let database_path = directory.path().join("rua.sqlite3");
+    let revision = json!({
+        "revision": 1,
+        "verified_revision": null,
+        "verified_configuration": null,
+        "configuration": {
+            "host": "camera-host",
+            "control_groups": {"spare": {}},
+            "cameras": {"overview": {"port": "usb-overview"}}
+        }
+    });
+    // WHY: The camera binding was added by the operator after provisioning the arm.
+    let baseline = json!({"control_groups": {"spare": {}}});
+    crate::controller_records::database(&database_path)?.execute(
+        "INSERT INTO rua_group_configurations (controller_id, revision_record, baseline)
+         VALUES ('bench', ?1, ?2)",
+        rusqlite::params![revision.to_string(), baseline.to_string()],
     )?;
     let server = Server::configured_with_camera_catalog(
         directory.path(),
-        &configurations,
+        &database_path,
         None,
         false,
         true,
@@ -648,7 +656,7 @@ async fn camera_links_and_publisher_moves_apply_live_without_restarting_the_cont
     let directory = tempfile::tempdir()?;
     let server = Server::configured_with_camera_catalog(
         directory.path(),
-        &directory.path().join("configurations"),
+        &directory.path().join("rua.sqlite3"),
         None,
         false,
         true,
@@ -1074,7 +1082,7 @@ async fn a_stop_invalidates_a_job_waiting_on_camera_preflight() -> Result<()> {
     let media = TcpListener::bind("127.0.0.1:0").await?;
     let server = Server::configured_with_camera_catalog(
         temporary.path(),
-        &temporary.path().join("configurations"),
+        &temporary.path().join("rua.sqlite3"),
         None,
         false,
         false,
@@ -1132,6 +1140,30 @@ async fn a_stop_invalidates_a_job_waiting_on_camera_preflight() -> Result<()> {
 }
 
 #[tokio::test]
+async fn losing_the_database_does_not_create_an_empty_fleet() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let server = Server::start(temporary.path(), None).await?;
+    let initial = server.ready(&["left", "right"]).await?;
+    let database = temporary.path().join("rua.sqlite3");
+    let unavailable = temporary.path().join("unavailable");
+    std::fs::rename(&database, &unavailable)?;
+    assert!(server.group.read().await.is_err());
+    assert_eq!(
+        server
+            .http
+            .get(format!("{}/v1/robots", server.root))
+            .send()
+            .await?
+            .status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert!(!database.exists());
+    std::fs::rename(unavailable, database)?;
+    assert_eq!(server.group.status().await?.desired, initial.desired);
+    Ok(())
+}
+
+#[tokio::test]
 async fn failing_configuration_reads_do_not_block_stop_and_disable() -> Result<()> {
     let temporary = tempfile::tempdir()?;
     let server = Server::start(temporary.path(), None).await?;
@@ -1143,9 +1175,11 @@ async fn failing_configuration_reads_do_not_block_stop_and_disable() -> Result<(
         .await?
         .error_for_status()?;
     server.wait_mode(ControlGroupMode::Holding).await?;
-    std::fs::rename(
-        temporary.path().join("configurations"),
-        temporary.path().join("unavailable"),
+    // WHY: Keep workspace authorization available while only configuration reads fail.
+    let database = rusqlite::Connection::open(temporary.path().join("rua.sqlite3"))?;
+    database.execute(
+        "ALTER TABLE rua_group_configurations RENAME TO unavailable",
+        [],
     )?;
     assert!(server.group.read().await.is_err());
     assert_eq!(
@@ -1164,10 +1198,11 @@ async fn failing_configuration_reads_do_not_block_stop_and_disable() -> Result<(
         server.control("enable", &instance).await?.status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
-    std::fs::rename(
-        temporary.path().join("unavailable"),
-        temporary.path().join("configurations"),
+    database.execute(
+        "ALTER TABLE unavailable RENAME TO rua_group_configurations",
+        [],
     )?;
+    drop(database);
     server.connect().await?;
     server
         .control("enable", &instance)
@@ -1183,7 +1218,7 @@ async fn a_gateway_requires_the_full_provisioned_membership_and_a_separate_opera
     let temporary = tempfile::tempdir()?;
     let server = Server::configured(
         temporary.path(),
-        &temporary.path().join("configurations"),
+        &temporary.path().join("rua.sqlite3"),
         None,
         true,
     )
@@ -1258,15 +1293,15 @@ async fn an_interrupted_assignment_cannot_keep_the_session_when_the_original_lay
 -> Result<()> {
     let temporary = tempfile::tempdir()?;
     let other = tempfile::tempdir()?;
-    let authority = temporary.path().join("configurations");
-    let original = Server::configured(temporary.path(), &authority, None, false).await?;
+    let database_path = temporary.path().join("rua.sqlite3");
+    let original = Server::configured(temporary.path(), &database_path, None, false).await?;
     let pair = original
         .ready(&["left", "right"])
         .await?
         .desired
         .configuration;
     let old_instance = original.get("instance").await?;
-    let writer = Server::configured(other.path(), &authority, None, false).await?;
+    let writer = Server::configured(other.path(), &database_path, None, false).await?;
     writer.ready(&["left", "right"]).await?;
     let mut single = pair.clone();
     single.control_groups.remove("right");
@@ -1311,14 +1346,14 @@ async fn an_interrupted_assignment_cannot_keep_the_session_when_the_original_lay
 async fn an_idle_peer_retires_streams_after_a_shared_assignment_changes() -> Result<()> {
     let temporary = tempfile::tempdir()?;
     let other = tempfile::tempdir()?;
-    let authority = temporary.path().join("configurations");
-    let original = Server::configured(temporary.path(), &authority, None, false).await?;
+    let database_path = temporary.path().join("rua.sqlite3");
+    let original = Server::configured(temporary.path(), &database_path, None, false).await?;
     let mut single = original
         .ready(&["left", "right"])
         .await?
         .desired
         .configuration;
-    let writer = Server::configured(other.path(), &authority, None, false).await?;
+    let writer = Server::configured(other.path(), &database_path, None, false).await?;
     writer.ready(&["left", "right"]).await?;
     let mut stream = original.stream("events").await?;
     single.control_groups.remove("right");
@@ -1471,10 +1506,11 @@ async fn a_controller_cannot_attach_to_a_superseded_peer_with_a_previous_manifes
 
     let temporary = tempfile::tempdir()?;
     let other = tempfile::tempdir()?;
-    let authority = temporary.path().join("configurations");
+    let database_path = temporary.path().join("rua.sqlite3");
     let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
     let credential = super::remote_credential("pair")?;
-    let _original = Server::configured(temporary.path(), &authority, Some(address), false).await?;
+    let _original =
+        Server::configured(temporary.path(), &database_path, Some(address), false).await?;
     let endpoint = controller_endpoint(address)?;
     let manifest = fetch_controller_manifest(
         hebbian_rua_controller_cloud::controller_channel(endpoint.clone()),
@@ -1482,7 +1518,7 @@ async fn a_controller_cannot_attach_to_a_superseded_peer_with_a_previous_manifes
         CONFIGURATION_LIMIT,
     )
     .await?;
-    let writer = Server::configured(other.path(), &authority, None, false).await?;
+    let writer = Server::configured(other.path(), &database_path, None, false).await?;
     let mut single = writer
         .ready(&["left", "right"])
         .await?
@@ -2184,8 +2220,8 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
 #[tokio::test]
 async fn a_camera_keeps_its_id_and_history_when_its_publisher_moves() -> Result<()> {
     let temporary = tempfile::tempdir()?;
-    let authority = temporary.path().join("authority");
-    let server = Server::configured(temporary.path(), &authority, None, false).await?;
+    let database_path = temporary.path().join("rua.sqlite3");
+    let server = Server::configured(temporary.path(), &database_path, None, false).await?;
     let cameras = format!("{}/v1/cameras", server.root);
     let operator = |request: reqwest::RequestBuilder| request.bearer_auth(&server.token);
 
@@ -2270,7 +2306,7 @@ async fn a_camera_edit_waits_for_a_controller_in_maintenance() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let server = Server::configured_with_camera_catalog(
         directory.path(),
-        &directory.path().join("configurations"),
+        &directory.path().join("rua.sqlite3"),
         None,
         false,
         true,
@@ -2409,14 +2445,13 @@ async fn a_remote_controller_names_the_board_its_robot_already_ran_on() -> Resul
     )
     .await?;
     let robot_id = before.rsplit('/').next().context("Missing the robot ID")?;
-    let record = temporary
-        .path()
-        .join(format!("configurations/robots/{robot_id}.json"));
+    let operator = hebbian_rua::RuaApi::open(&server.root, Some(&server.token))?;
     timeout(STARTUP, async {
         loop {
-            let recorded: Value = serde_json::from_slice(&std::fs::read(&record)?)?;
-            if recorded["composition"]["host"]
-                == json!({"kind": "board", "serial": "100000003e2a9f1c"})
+            let record = operator.list_related_robots(robot_id, None).await?.robot;
+            if let Some(hebbian_contracts::HostIdentity::Board { serial }) =
+                record.composition.map(|composition| composition.host)
+                && serial.as_str() == "100000003e2a9f1c"
             {
                 return Ok::<_, anyhow::Error>(());
             }

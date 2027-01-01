@@ -13,33 +13,42 @@ profile for testing without hardware.
 
 [Prepare the checkout](install-from-source.md#prepare-the-checkout) and
 [build the media companion](install-from-source.md#build-the-media-companion).
-Save `{}` as `server.json`. Create `configuration/controllers/main.json`
-with this controller record. For an external profile, set `profile` to a
+Save `{}` as `server.json`. Create `main.json`
+with this provisioning request. For an external profile, set `profile` to a
 TOML path relative to `server.json`. The key under `control_groups` is the
 name visible to clients. The `profile_control_group` selects a name from
 the profile, which can differ from the public name.
 
 ```json
 {
-  "controller": "main",
-  "revision": 1,
-  "provisioning": {
-    "deployment": { "mode": "simulator" },
-    "control_groups": {
-      "arm": {
-        "source": "profile",
-        "profile": "so101-sim-only-no-real-arm",
-        "profile_control_group": "arm"
-      }
+  "deployment": { "mode": "simulator" },
+  "control_groups": {
+    "arm": {
+      "source": "profile",
+      "profile": "so101-sim-only-no-real-arm",
+      "profile_control_group": "arm"
     }
   }
 }
 ```
 
+Start a server with a fresh SQLite database in an interactive shell with job control.
+
 ```sh
-uv run cargo run --locked -p hebbian-rua-server -- serve --local-only-no-remote-cameras \
-  --config server.json --configuration-directory configuration \
-  --work-directory /tmp/rua-server
+cargo build --locked -p hebbian-rua-server -p hebbian-rua
+demo="$(mktemp -d)"
+token="$(openssl rand -hex 32)"
+RUA_DATABASE_URL="sqlite://$demo/rua.sqlite3" RUA_MANAGEMENT_TOKEN="$token" \
+target/debug/hebbian-rua-server serve --local-only-no-remote-cameras \
+  --config server.json --work-directory /tmp/rua-server &
+```
+
+When the server prints its HTTP address, register the controller in the same shell.
+
+```sh
+RUA_MANAGEMENT_TOKEN="$token" RUA_API_URL=http://127.0.0.1:8792 \
+  target/debug/rua operator controllers apply main main.json
+fg
 ```
 
 Run the printed [controller command](controller.md#start-a-controller-on-the-server-host)

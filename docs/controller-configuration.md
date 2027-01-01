@@ -5,7 +5,7 @@ arms and a turntable can each have their own driver and profile. Keep all
 installed groups in the configuration so the controller can account for
 their positions. To move just one, select it in the job.
 
-## Inspect a setup without starting the server
+## Prepare a controller assignment
 
 Follow the [source setup](install-from-source.md#prepare-the-checkout).
 Build the server and client from the same revision.
@@ -15,8 +15,10 @@ cargo build --locked -p hebbian-rua-server -p hebbian-rua
 ```
 
 Save `{}` as `server.json`. The server accepts `files_directory` for relative
-file references and `media_room_namespace` for media isolation. The controller
-store holds the hardware and deployment settings.
+file references and `media_room_namespace` for media isolation. The
+[server database](install-from-source.md#choose-the-server-database) holds
+the hardware and deployment settings. The JSON passed to `apply` describes
+the requested setup. Editing it has no effect until you apply a new revision.
 
 Save this example as `pair.json`. It uses two stand-ins with illustrative
 mounts. For a registered arm use `{"source":"registered","serial":"ADAPTER_SERIAL"}`
@@ -52,13 +54,25 @@ angles before startup. Mounts are rigid and cannot follow a wrist.
 
 The [stand-in configuration](../examples/mobile_manipulator/configuration/controllers/main.json)
 mounts two SO-101 arms on one [planar base](../examples/mobile_manipulator/base.toml).
-Run it from the checkout after building the binaries above.
+Run it from the checkout after building the binaries above. Use an interactive
+shell with job control. This example creates a fresh SQLite database.
 
 ```sh
+demo="$(mktemp -d)"
+token="$(openssl rand -hex 32)"
+RUA_DATABASE_URL="sqlite://$demo/rua.sqlite3" RUA_MANAGEMENT_TOKEN="$token" \
 target/debug/hebbian-rua-server serve \
   --config examples/mobile_manipulator/server.json \
-  --configuration-directory examples/mobile_manipulator/configuration \
-  --http-address 127.0.0.1:18792 --local-only-no-remote-cameras
+  --http-address 127.0.0.1:18792 --local-only-no-remote-cameras &
+```
+
+When the server prints its HTTP address, apply the assignment in the same
+shell and return the server to the foreground.
+
+```sh
+RUA_MANAGEMENT_TOKEN="$token" RUA_API_URL=http://127.0.0.1:18792 \
+  target/debug/rua operator controllers apply main examples/mobile_manipulator/configuration/controllers/main.json
+fg
 ```
 
 Run the printed [controller command](controller.md#start-a-controller-on-the-server-host)
@@ -90,9 +104,9 @@ authenticated TLS proxy. Do not share the credential with participants.
 umask 077
 mkdir -p "$HOME/.config/rua-demo"
 test -f "$HOME/.config/rua-demo/operator-token" || openssl rand -hex 32 > "$HOME/.config/rua-demo/operator-token"
-export RUA_MANAGEMENT_TOKEN="$(cat "$HOME/.config/rua-demo/operator-token")"
+RUA_MANAGEMENT_TOKEN="$(cat "$HOME/.config/rua-demo/operator-token")" \
+RUA_DATABASE_URL="sqlite://$HOME/.config/rua-demo/rua.sqlite3" \
 target/debug/hebbian-rua-server serve --config server.json \
-  --configuration-directory "$HOME/.config/rua-demo/configurations" \
   --local-only-no-remote-cameras
 ```
 
@@ -104,9 +118,24 @@ From another terminal with the same management token, create the pair
 and inspect its runtime status.
 
 ```sh
-rua operator controllers apply pair pair.json
-rua operator controllers list
-rua operator controllers show pair
+export RUA_MANAGEMENT_TOKEN="$(cat "$HOME/.config/rua-demo/operator-token")"
+export RUA_API_URL=http://127.0.0.1:8792
+target/debug/rua operator controllers apply pair pair.json
+target/debug/rua operator controllers list
+target/debug/rua operator controllers show pair
+```
+
+Run the printed [controller command](controller.md#start-a-controller-on-the-server-host)
+in a separate terminal. On restart, use the same server database. Apply the
+assignment only when creating or changing a controller.
+
+To inspect stored assignments without running a server or opening devices,
+point `check-setup` at that database. It resolves the default configuration
+for each active controller and lists checks that still need a live system.
+
+```sh
+RUA_DATABASE_URL="sqlite://$HOME/.config/rua-demo/rua.sqlite3" \
+  target/debug/hebbian-rua-server check-setup --config server.json
 ```
 
 To update the pair, edit the provisioning JSON and run
@@ -205,106 +234,29 @@ strong ETag for the desired revision. Use it in `If-Match` on mutations.
 A stale edit yields HTTP 412. Feedback, verification and camera updates do
 not change the desired ETag. Participant credentials cannot edit the group.
 
-## Use a PostgreSQL configuration authority
+## Connect your inventory and workspace catalog
 
-A self-hosted file store needs only the operator bearer above. For several
-servers sharing an authority, provision each group in PostgreSQL first.
-Set `RUA_CONFIGURATION_DATABASE_URL` and `RUA_CONFIGURATION_NAMESPACE`
-on the server and omit `--configuration-directory`. Keep
-`RUA_MANAGEMENT_TOKEN` private to the management origin and its gateway.
-Remote database connections require verified TLS.
+The [built-in server database](install-from-source.md#choose-the-server-database)
+supports SQLite and PostgreSQL. If your service manages hardware assignments
+and operator approvals, supply [`WorkspaceStorage`](install-from-source.md#integrate-a-workspace-identity-provider).
+Use `catalog` to open the workspace catalog and
+`inventory` to return a [`PostgresInventory`](../server/src/inventory.rs)
+with a connection pool and an `InventoryPolicy`. Leave `RUA_DATABASE_URL` unset.
 
-The recommended operator entry point is an authenticated gateway. It
-authenticates the signed-in operator and supplies a short-lived proof for
-each apply and verify request. If the gateway exposes the API under
-`/v1/fleet`, use the gateway's bearer credential and prefix for every
-step, including plan and apply.
+The server opens the transaction. Use the supplied connection for each check
+and write so permissions and assignments stay valid through commit.
 
-```sh
-RUA_MANAGEMENT_TOKEN="$OPERATOR_SESSION" target/debug/rua configuration \
-  --api-url "$GATEWAY_ORIGIN" --api-prefix v1/fleet --group pair status
-```
+- In `begin`, scope the transaction to the deployment.
+- In `authorize_enrollment`, distinguish account reservations from
+  pairing code redemption.
+- In `lock_robot`, lock the controller assignment while the server records
+  the robot's composition.
+- In `approve_group`, `approve_camera` and `approve_controller`, verify the
+  operator, target, change and expected revision. Consume the proof exactly
+  once, even for an unchanged assignment. Return the resulting typed revision.
 
-The Rust equivalent is
-`ConfigurationClient::with_prefix(origin, &["v1", "fleet"], group, session)`.
-An approved plan is tied to its origin, prefix and group. Credentials stay
-out of the plan.
-
-A direct PostgreSQL integration needs a trusted issuer. Give the CLI its
-one-use proof through `RUA_CONFIGURATION_OPERATOR_PROOF` for the single
-apply or verify invocation, or call `client.with_operator_proof(&proof)?`
-in Rust. The client sends `X-Rua-Operator-Proof` only on those writes.
-Use a fresh proof for the next operation or retry. A caller-supplied
-operator name grants no authority. Missing or invalid authorization for
-a database write returns HTTP 403.
-
-### Database contract
-
-Provide these functions in the `rua_configuration` schema. Group operations return a
-JSONB [configuration revision](../contracts/src/server/configuration.rs).
-
-| Function | Arguments, in order |
-| --- | --- |
-| `list_controllers` | namespace text |
-| `read_controller` | namespace text, controller text |
-| `commit_controller` | namespace text, controller text, expected revision bigint, provisioning jsonb, `p_proof` text |
-| `retire_controller` | namespace text, controller text, expected revision bigint, `p_proof` text |
-| `read_group` | namespace text, group text |
-| `commit_group` | namespace text, group text, expected revision bigint, target jsonb, `p_proof` text |
-| `verify_group` | namespace text, group text, expected revision bigint, `p_proof` text |
-| `list_cameras` | namespace text |
-| `read_camera` | namespace text, camera ID text |
-| `read_camera_revision` | namespace text, camera ID text, revision bigint |
-| `commit_camera` | namespace text, camera ID text, expected revision bigint, camera jsonb, `p_proof` text |
-| `record_robot` | namespace text, controller text, composition jsonb, composition SHA-256 text |
-| `current_robot` | namespace text, controller text |
-| `read_robot` | namespace text, robot ID text |
-| `list_robot_records` | namespace text |
-| `record_robot_correction` | namespace text, recorded correction jsonb |
-| `list_robot_corrections` | namespace text |
-
-Controller reads and writes return a [provisioning revision](../contracts/src/server/controller_provisioning.rs)
-with `controller`, `revision`, `provisioning` and optional `retired_unix_millis`.
-An unknown controller reads as null. Creation expects revision zero.
-Retirement keeps the final provisioning and permanently reserves the ID.
-Return the generation and controller array together from `list_controllers`.
-Increment the namespace generation in the same transaction as each change.
-An identical write leaves both counters unchanged.
-
-The camera functions return a JSONB [camera revision](../contracts/src/server/camera_registry.rs),
-or an array of them for `list_cameras`. `read_camera` returns null for an
-unknown camera. `commit_camera` creates the camera when the expected revision
-is 0, and otherwise advances it by one. Keep every revision readable.
-
-`record_robot` returns the [robot record](../contracts/src/server/robot_registry.rs)
-for the controller's composition. Serialize calls for each namespace and
-controller, including the first call. If the composition matches the current
-record, return it unchanged. Keep the robot ID when filling in a missing
-composition or when the only change is identifying a previously unknown
-host board. For any other composition change, retire the current record
-and create a new robot ID in the same transaction. Returning to an earlier
-composition also creates a new ID.
-
-`current_robot` looks up the current record by controller. `read_robot`
-looks up a record by ID, including retired robots.
-Both lookups return null if there is no match. `list_robot_records` returns
-a JSONB array of all records, including retired robots.
-
-`record_robot_correction` appends the supplied `RecordedRobotCorrection` and
-returns it unchanged. `list_robot_corrections` returns a JSONB array of
-corrections in insertion order.
-
-Restrict the runtime role to its namespace and grant execution of these
-functions without direct table writes. For functions that require a proof,
-the server passes the credential by the argument name `p_proof`.
-The database must authenticate and consume the proof in the same
-transaction as the write. Bind it to the authenticated operator, group,
-operation and expected revision. Recheck
-current access, reject expired or replayed proofs and derive the audit
-identity from the verified grant. Never use the proof itself as the author.
-
-Compare revisions under a lock. Keep the revision unchanged for an identical
-target and advance it once for a new target. Verification records the exact
-current revision and configuration. Report access denial as SQLSTATE
-`42501`, a stale revision as `40001`, an invalid binding as `22023` and an
-occupied device as `23505`.
+An authenticated gateway can supply the proof for each apply or verify
+request. For direct requests, set `RUA_CONFIGURATION_OPERATOR_PROOF` for
+one CLI invocation or use `ConfigurationClient::with_operator_proof` in Rust.
+The client sends `X-Rua-Operator-Proof` on the write. Obtain a fresh proof
+for each retry.

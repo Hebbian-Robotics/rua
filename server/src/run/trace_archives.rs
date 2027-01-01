@@ -180,12 +180,10 @@ mod tests {
             .await?;
         let router = trace_archive_router(
             Arc::from("archive-test-operator-token"),
-            Some(Arc::new(move |scope: &str| {
-                Ok(recordings::RecordingArchive::new(
-                    store.clone(),
-                    &format!("groups/{scope}"),
-                )?)
-            })),
+            Some(
+                crate::RecordingArchiveStorage::new(store, "archive".to_owned(), "")?
+                    .into_factory(None),
+            ),
             Some("staging".to_owned()),
         );
         let request = |path: &str| {

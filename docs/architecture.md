@@ -39,20 +39,38 @@ for discovery. Membership determines what a caller can see. The server checks
 authorization again when handling requests. Offline robots remain discoverable,
 so an agent can distinguish unavailable hardware from missing access.
 
-A local server can keep its workspace catalog in SQLite. A shared installation
-can use a PostgreSQL catalog and an identity provider. The catalog also keeps
-account API tokens and the shared-camera viewer grants a restarted server must
-revoke, so replacing a server loses neither. Running locally requires
-no cloud account. A deployment can manage host placement, hardware inventory
-and sign-up separately from the API clients use to operate robots.
+The [built-in server database](install-from-source.md#choose-the-server-database)
+uses SQLite by default. Self-hosters can point the server at plain PostgreSQL
+with `RUA_DATABASE_URL`. Both use the same schema and transactions for
+workspaces, access, controller provisioning, configuration revisions, hardware
+inventory and shared-camera viewer grants.
+Profiles, models, calibration files and TLS keys remain on the server host.
+Running locally requires no cloud account.
 
 One API serves every robot. Robot operations live under
 `/v1/robots/{robot_id}`. Operator routes such as configuration and pairing live
 under `/v1/controllers/{controller_id}` and need the operator's credential.
-This repository owns every route, authentication, robot lookup and the update
-message for removed routes. A hosted service plugs in through extension
-points: a workspace catalog, an identity provider and a recording archive. It
-adds only its own fleet, billing and infrastructure.
+The CLI and controller only need the server endpoint and their own credentials.
+
+During [experimental enrollment](robot-enrollment.md), the server reserves
+the listener, assigns the controller to a workspace and stores the pairing
+code in [one transaction](../server/src/run/groups/workspaces/catalog/enrollment.rs).
+The server rechecks the assignment before returning a pending code. The
+controller can redeem that code once on the assigned listener.
+
+A service embedding RUA can supply a workspace catalog, identity verifier,
+inventory and recording archive through [`ServerExtensions`](../server/src/entrypoint.rs).
+The server owns the transactions for membership changes, assignments,
+aliases, API tokens and viewer recovery. A service using PostgreSQL can
+customize access through these policies.
+
+- [`WorkspacePolicy`](../server/src/workspace_catalog.rs) scopes transactions,
+  identifies the caller and checks session access. With catalog authority,
+  `CatalogInventory` supplies visible control groups, robots and live routes.
+  The database enforces write permissions within each transaction.
+- [`InventoryPolicy`](controller-configuration.md#connect-your-inventory-and-workspace-catalog)
+  authorizes enrollment, locks hardware assignments and approves configuration
+  changes in the server's transaction.
 
 ## Job system, compiler and runtime
 

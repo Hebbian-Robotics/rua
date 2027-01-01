@@ -227,7 +227,7 @@ def test_execution_handle_recovers_after_server_restart_at_same_url(
 ) -> None:
     recordings = tmp_path / "recordings"
     # WHY: A restarted server on the same machine keeps its robot IDs.
-    workspace_database = tmp_path / "workspaces.sqlite3"
+    database_path = tmp_path / "rua.sqlite3"
     turn = AgentHistoryEvent.model_validate(
         {
             "event_id": str(uuid4()),
@@ -261,7 +261,7 @@ def test_execution_handle_recovers_after_server_restart_at_same_url(
         with server_process(
             server_binary,
             recordings_directory=recordings,
-            workspace_database=workspace_database,
+            database_path=database_path,
         ) as original:
             url = original.http_server()
             wait_until_server_live(url)
@@ -294,7 +294,7 @@ def test_execution_handle_recovers_after_server_restart_at_same_url(
                 with server_process(
                     server_binary,
                     recordings_directory=recordings,
-                    workspace_database=workspace_database,
+                    database_path=database_path,
                     http_address=urlsplit(url).netloc,
                 ) as replacement:
                     assert replacement.http_server() == url

@@ -4,7 +4,7 @@ mod provisioner;
 pub(crate) use provisioner::controller_credential;
 mod store;
 
-pub(crate) use store::ConfigurationDenial;
+pub(crate) use store::{ConfigurationDenial, active_adapter, insert_controller, read_controller};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -24,6 +24,8 @@ use self::provisioner::{ControlGroupDefinitionSource, Provisioner};
 use self::store::Store;
 use super::{WorkDirectory, apply_camera_overrides, clear_simulator_control_groups};
 use crate::commands::ServeArguments;
+use crate::database::InventoryAuthority;
+use crate::enrollment::{EnrollmentPool, EnrollmentSlot};
 use crate::run::{Admission, ControllerSource, run_supervised};
 
 // INVARIANT: server.json holds only this server's own software settings.
@@ -31,6 +33,8 @@ use crate::run::{Admission, ControllerSource, run_supervised};
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct ServerConfiguration {
+    #[serde(default)]
+    robot_enrollment: Vec<EnrollmentSlot>,
     media_room_namespace: Option<uuid::Uuid>,
     // WHY: Controller records name TLS files, pairing codes and profile files
     // relative to this directory, so a record never holds a secret or an
@@ -43,11 +47,7 @@ const DISCOVERED_CONTROLLER: &str = "main";
 fn read_server_configuration(path: &Path) -> anyhow::Result<(ServerConfiguration, PathBuf)> {
     let path =
         std::fs::canonicalize(path).with_context(|| format!("Cannot open {}", path.display()))?;
-    let document: serde_json::Value = crate::tools::read_json(&path)?;
-    reject_superseded_layout(&document)
-        .with_context(|| format!("Update {} for this server version", path.display()))?;
-    let configuration: ServerConfiguration = serde_json::from_value(document)
-        .with_context(|| format!("Cannot parse {}", path.display()))?;
+    let configuration: ServerConfiguration = crate::tools::read_json(&path)?;
     let directory = path
         .parent()
         .context("Server config has no parent directory")?;
@@ -58,32 +58,7 @@ fn read_server_configuration(path: &Path) -> anyhow::Result<(ServerConfiguration
     Ok((configuration, files_directory))
 }
 
-// WHY: Name the change for configuration keys this version no longer reads, rather
-// than reporting a generic unknown field.
-fn reject_superseded_layout(document: &serde_json::Value) -> anyhow::Result<()> {
-    for key in [
-        "controllers",
-        "arms",
-        "control_groups",
-        "shared_cameras",
-        "api_groups",
-        "cameras",
-        "usb_cameras",
-    ] {
-        if document.get(key).is_some() {
-            anyhow::bail!(
-                "server.json no longer describes controllers, control groups or cameras; remove {key}. \
-                 Provision each controller as a record in the configuration store: write \
-                 controllers/NAME.json in --configuration-directory, or run \
-                 `rua operator controllers apply` against a managed server. \
-                 See docs/controller-configuration.md"
-            );
-        }
-    }
-    Ok(())
-}
-
-// WHY: An unmanaged server runs the records in its configuration directory, or
+// WHY: An unmanaged server runs the records in its database, or
 // the local device it discovers when it has none. Nobody edits them over HTTP.
 struct LocalControllers {
     provisioner: Provisioner,
@@ -205,17 +180,14 @@ fn read_settings(arguments: &ServeArguments) -> anyhow::Result<(ServerConfigurat
 pub(crate) fn check_setup(
     mut arguments: ServeArguments,
     mut web: WebSettings,
+    storage: Option<crate::WorkspaceStorage>,
 ) -> anyhow::Result<()> {
     let (settings, files_directory) = read_settings(&arguments)?;
     ensure!(
         !arguments.selection.is_explicit(),
         "A setup check uses controller records and cannot select a device"
     );
-    let directory = arguments
-        .configuration_directory
-        .as_deref()
-        .context("A setup check reads controller records from --configuration-directory")?;
-    let store = Store::open(Some(directory))?;
+    let store = Store::open(storage)?;
     let scratch = tempfile::tempdir()?;
     web.recordings_directory = scratch.path().join("recordings");
     arguments.trace_directory = Some(scratch.path().join("traces"));
@@ -248,28 +220,29 @@ pub(crate) fn check_setup(
     Ok(())
 }
 
-pub(super) fn serve(
+pub(crate) fn serve(
     mut arguments: ServeArguments,
     web: &WebSettings,
-    extensions: crate::ServerExtensions,
+    extensions: crate::entrypoint::ServeExtensions,
 ) -> anyhow::Result<()> {
     let (settings, files_directory) = read_settings(&arguments)?;
     let token = std::env::var_os("RUA_MANAGEMENT_TOKEN");
-    let uses_database = std::env::var_os("RUA_CONFIGURATION_DATABASE_URL").is_some()
-        || std::env::var_os("RUA_CONFIGURATION_NAMESPACE").is_some();
+    let source = Store::open(extensions.workspace.storage)?;
+    if token.is_none() {
+        source.require_unmanaged()?;
+    }
+    let database = source.workspace_database()?;
+    // WHY: A fresh default instance still supports device discovery. Selecting a database
+    // explicitly starts an empty fleet until the operator provisions the first controller.
+    let explicit_device = arguments.selection.is_explicit();
+    let has_records = token.is_some() || !source.list_controllers()?.controllers.is_empty();
     ensure!(
-        token.is_some() || !uses_database,
-        "Set RUA_MANAGEMENT_TOKEN to serve controllers from a configuration database"
+        !explicit_device || !has_records,
+        "Device selection cannot be combined with controller records"
     );
-    let store = if token.is_some() || arguments.configuration_directory.is_some() {
-        ensure!(
-            !arguments.selection.is_explicit(),
-            "Device selection cannot be combined with controller records"
-        );
-        Some(Store::open(arguments.configuration_directory.as_deref())?)
-    } else {
-        None
-    };
+    let store = (has_records
+        || (!explicit_device && std::env::var_os("RUA_DATABASE_URL").is_some()))
+    .then_some(source);
     ensure!(
         store.is_none() || arguments.cameras.is_empty(),
         "--camera applies only to a discovered robot. Add cameras to the controller's record"
@@ -278,7 +251,36 @@ pub(super) fn serve(
     let work_directory = WorkDirectory::open(arguments.work_directory.take())?;
     let directory = work_directory.path();
     clear_simulator_control_groups(directory)?;
-    let provisioner = provisioner(&arguments, web, &settings, files_directory, directory)?;
+    let mut provisioner = provisioner(
+        &arguments,
+        web,
+        &settings,
+        files_directory.clone(),
+        directory,
+    )?;
+    let mut slots = settings.robot_enrollment;
+    if !slots.is_empty() {
+        ensure!(
+            token.is_some(),
+            "Robot enrollment requires RUA_MANAGEMENT_TOKEN"
+        );
+        controller_credential("enrollment")?;
+        let inventory = store
+            .as_ref()
+            .context("Robot enrollment requires a controller inventory")?;
+        if let InventoryAuthority::Provisioned(_) = inventory.database.inventory_authority()? {
+            for slot in &mut slots {
+                slot.media_address.get_or_insert(arguments.media_address);
+            }
+        }
+        provisioner.enrollment = Some(Arc::new(EnrollmentPool::new(
+            inventory.database.clone().into(),
+            slots,
+            &files_directory,
+            provisioner.profile_directory(),
+            arguments.media_address,
+        )?));
+    }
     match (store, token) {
         (Some(store), Some(token)) => management::start(
             store,
@@ -310,9 +312,10 @@ pub(super) fn serve(
                     provisioner,
                     records,
                 }),
-                &arguments.http_address,
+                &arguments.http,
                 &capabilities,
                 None,
+                database,
                 extensions,
             )
         }

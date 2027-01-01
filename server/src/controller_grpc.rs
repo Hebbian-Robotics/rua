@@ -18,6 +18,7 @@ pub(crate) enum ControllerAssignment {
 }
 
 use crate::controller_bootstrap::PublishedConfiguration;
+use crate::controller_pairing::PairingSource;
 
 #[derive(Clone)]
 pub struct ControllerActivation {
@@ -33,7 +34,7 @@ pub struct ControllerIngress {
     control_groups: std::collections::BTreeSet<String>,
     accepted: std::sync::mpsc::SyncSender<ServerConnection>,
     pub(crate) admissions: ControllerAdmissions,
-    pairing_code_file: Option<std::path::PathBuf>,
+    pairing: Option<PairingSource>,
     trace_directories: std::collections::BTreeMap<String, std::path::PathBuf>,
     trace_uploads: Semaphore,
     trace_archive: Option<recordings::TraceArchive>,
@@ -65,7 +66,7 @@ impl ControllerIngress {
                     maintenance: Arc::new(Semaphore::new(1)),
                     attachment: Arc::new(Semaphore::new(1)),
                 },
-                pairing_code_file: None,
+                pairing: None,
                 trace_directories: std::collections::BTreeMap::new(),
                 trace_uploads: Semaphore::new(1),
                 trace_archive: None,
@@ -82,8 +83,8 @@ impl ControllerIngress {
         self.reported_board = Some(reported_board);
         self
     }
-    pub(crate) fn with_pairing_code_file(mut self, path: Option<std::path::PathBuf>) -> Self {
-        self.pairing_code_file = path;
+    pub(crate) fn with_pairing(mut self, pairing: Option<PairingSource>) -> Self {
+        self.pairing = pairing;
         self
     }
 
@@ -159,13 +160,13 @@ impl ControllerLink for ControllerIngress {
         &self,
         request: Request<wire::PairingRequest>,
     ) -> Result<Response<wire::PairingResponse>, Status> {
-        let path = self.pairing_code_file.clone().ok_or_else(|| {
+        let pairing = self.pairing.clone().ok_or_else(|| {
             Status::failed_precondition("Pairing is not configured for this controller group")
         })?;
         let code = uuid::Uuid::parse_str(&request.into_inner().code)
             .map_err(|_| Status::unauthenticated("Invalid, expired, or used pairing code"))?;
         self.require_assignment().await?;
-        let redeemed = tokio::task::spawn_blocking(move || crate::controller_pairing::redeem_code(&path, code))
+        let redeemed = tokio::task::spawn_blocking(move || pairing.redeem(code))
             .await
             .map_err(|_| Status::internal("Pairing service stopped"))?
             .map_err(|error| {
@@ -453,6 +454,7 @@ mod tests {
         PublishedConfiguration::load(
             vec![(control_group.to_owned(), config_path)],
             &std::collections::BTreeMap::new(),
+            false,
         )
     }
 
@@ -473,6 +475,7 @@ mod tests {
         let assigned = PublishedConfiguration::load(
             vec![("arm".into(), config_path)],
             &[("arm".into(), "assigned-usb-serial".into())].into(),
+            false,
         )?;
         assert_ne!(first.id, assigned.id);
         Ok(())
@@ -498,7 +501,7 @@ mod tests {
         let control_groups = vec![("arm".into(), config_path)];
         crate::controller_bootstrap::local_configuration_id(&control_groups)?;
         let error =
-            PublishedConfiguration::load(control_groups, &std::collections::BTreeMap::new())
+            PublishedConfiguration::load(control_groups, &std::collections::BTreeMap::new(), false)
                 .err()
                 .expect("remote transfer rejects the external mesh");
         assert!(format!("{error:#}").contains("Invalid relative controller asset path"));

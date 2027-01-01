@@ -37,12 +37,25 @@ pub(super) fn start(
     capabilities: &MediaCapabilities,
     directory: &Path,
     media_room_namespace: Option<uuid::Uuid>,
-    extensions: crate::ServerExtensions,
+    extensions: crate::entrypoint::ServeExtensions,
 ) -> Result<()> {
     ensure!(
         token.len() >= 32 && token.as_encoded_bytes().iter().all(u8::is_ascii_graphic),
         "RUA_MANAGEMENT_TOKEN needs at least 32 bytes"
     );
+    if let Some(pool) = &provisioner.enrollment {
+        for slot in &pool.slots {
+            let preview = slot.provisioning("enrollment-preview", None)?;
+            let groups = provisioner.preview_control_groups_without_claiming_resources(
+                "enrollment-preview",
+                &preview,
+            )?;
+            ensure!(
+                groups.iter().all(|group| group.config.backend.is_none()),
+                "The default enrollment profile must be a stand-in"
+            );
+        }
+    }
     let manager = Arc::new(GroupManager {
         groups: std::sync::RwLock::default(),
         store,
@@ -58,9 +71,10 @@ pub(super) fn start(
     // INVARIANT: The store and its runtime outlive all HTTP handlers.
     let result = run_supervised(
         manager.clone(),
-        &arguments.http_address,
+        &arguments.http,
         capabilities,
         Some(manager.clone()),
+        manager.store.workspace_database()?,
         extensions,
     );
     drop(manager);
@@ -491,6 +505,10 @@ impl ControllerSource for GroupManager {
 }
 
 impl Management for GroupManager {
+    fn enrollment(&self) -> Option<Arc<crate::run::enrollment::EnrollmentPool>> {
+        self.provisioner.enrollment.clone()
+    }
+
     fn list_controllers(&self) -> Result<ControllerFleet> {
         self.store.list_controllers()
     }
@@ -735,10 +753,9 @@ impl Management for GroupManager {
         &self,
         group: &str,
         composition: &Composition,
-        adopt: Option<&hebbian_contracts::RobotId>,
     ) -> Result<hebbian_contracts::RobotRecord> {
         ensure!(self.provisioned(group), "Unprovisioned controller");
-        self.store.record_robot(group, composition, adopt)
+        self.store.record_robot(group, composition)
     }
 
     fn read_robot(

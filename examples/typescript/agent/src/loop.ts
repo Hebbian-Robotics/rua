@@ -33,6 +33,7 @@ import {
   type InferenceMode,
   type ModelConversation,
   type ModelRefusal,
+  type ModelResponse,
   type ModelTurn,
   type Observation,
   type Provider,
@@ -109,7 +110,7 @@ class RunCancelledError extends Error {
 async function awaitModelTurn(
   conversation: ModelConversation,
   signal: AbortSignal | undefined,
-): Promise<ModelTurn | ModelRefusal> {
+): Promise<ModelResponse> {
   if (signal === undefined) return conversation.nextTurn();
   if (signal.aborted) throw new RunCancelledError();
   let onAbort: (() => void) | undefined;
@@ -388,11 +389,7 @@ async function runLoop(
       throw new RunCancelledError();
     }
     if (!isProviderError(error)) throw error;
-    // ROBOT-SAFETY: Cancel only jobs submitted by the failing agent.
-    await environment.task.cancelJobs();
-    ending = incompleteEnding(
-      `Model provider error; loop stopped: ${error instanceof Error ? error.message : String(error)}`,
-    );
+    ending = await stopForProviderFailure(environment.task, error.message);
   }
   const summary = usage.snapshot();
   environment.print(
@@ -404,6 +401,15 @@ async function runLoop(
     usage: summary,
   });
   return ending;
+}
+
+async function stopForProviderFailure(
+  task: AgentTask,
+  message: string,
+): Promise<LoopEnding> {
+  // ROBOT-SAFETY: Cancel only jobs submitted by the failing agent.
+  await task.cancelJobs();
+  return incompleteEnding(`Model provider error; loop stopped: ${message}`);
 }
 
 function controlGroupRevisionChangedSinceObservation(
@@ -483,10 +489,23 @@ function wireUsage(usage: TokenUsage) {
 
 async function setTurnAttributes(
   span: Span,
-  turn: ModelTurn | ModelRefusal,
+  turn: ModelResponse,
   provider: Provider,
   inferenceMode: InferenceMode | undefined,
 ): Promise<void> {
+  if (turn.usage) {
+    span.setAttributes({
+      "gen_ai.response.model": turn.usage.model,
+      "gen_ai.usage.input_tokens": turn.usage.inputTokens,
+      "gen_ai.usage.output_tokens": turn.usage.outputTokens,
+      "gen_ai.usage.cache_read.input_tokens": turn.usage.cachedInputTokens,
+      "hebbian.usage.reasoning_tokens": turn.usage.reasoningTokens,
+    });
+  }
+  if (turn.kind === "failed") {
+    markSpanError(span, turn.message);
+    return;
+  }
   if (turn.kind === "turn") {
     span.setAttribute(
       "hebbian.tool_calls",
@@ -506,13 +525,6 @@ async function setTurnAttributes(
     );
     if (estimatedCost !== null)
       span.setAttribute("hebbian.estimated_cost_usd", estimatedCost);
-    span.setAttributes({
-      "gen_ai.response.model": turn.usage.model,
-      "gen_ai.usage.input_tokens": turn.usage.inputTokens,
-      "gen_ai.usage.output_tokens": turn.usage.outputTokens,
-      "gen_ai.usage.cache_read.input_tokens": turn.usage.cachedInputTokens,
-      "hebbian.usage.reasoning_tokens": turn.usage.reasoningTokens,
-    });
   }
 }
 
@@ -570,6 +582,11 @@ async function runTurns(
         return modelTurn;
       },
     );
+    if (turn.usage) usage.turns.push(turn.usage);
+    if (turn.kind === "failed") {
+      throwIfInterrupted(signal);
+      return stopForProviderFailure(environment.task, turn.message);
+    }
     await environment.task.record({
       kind: "model_turn",
       turn_id: turnId,
@@ -598,7 +615,6 @@ async function runTurns(
     throwIfInterrupted(signal);
     reportEvent(connection, { type: "model_turn", turn: wireTurn(turn) });
     if (turn.usage) {
-      usage.turns.push(turn.usage);
       reportEvent(connection, {
         type: "usage_update",
         usage: usage.snapshot(),

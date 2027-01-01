@@ -42,11 +42,14 @@ fn approach_direction(approach: Approach) -> Result<Unit<Vector3<f64>>, Orientat
         Approach::Named(NamedApproach::Down) => Ok(-Vector3::z_axis()),
         Approach::Named(NamedApproach::Forward) => Ok(Vector3::x_axis()),
         Approach::Direction(direction) => {
+            if !direction.iter().all(|value| value.is_finite()) {
+                return Err(OrientationRefusal::ZeroApproach);
+            }
             let direction = Vector3::from(direction);
             // WHY: Scaling by the largest component first keeps extreme but finite
             // inputs from overflowing or underflowing the norm.
             let largest = direction.amax();
-            if !largest.is_finite() || largest == 0.0 {
+            if largest == 0.0 {
                 return Err(OrientationRefusal::ZeroApproach);
             }
             Ok(Unit::new_normalize(direction / largest))
@@ -411,6 +414,44 @@ mod tests {
             quaternion_rotation([0.0, 0.0, 0.0, 1.1]),
             Err(OrientationRefusal::NotAUnitQuaternion)
         );
+    }
+
+    #[test]
+    fn a_partial_nonfinite_approach_direction_is_refused() {
+        let control = PoseOrientation::Grasp {
+            approach: Approach::Direction([0.0, 0.0, -1.0]),
+            jaw_yaw_radians: 0.0,
+        };
+        let control_rotation = pose_orientation_rotation(control, JawClosingAxis::X).unwrap();
+        assert!((control_rotation * Vector3::z() + Vector3::z()).norm() < 1e-12);
+
+        for direction in [
+            [f64::NAN, 0.0, -1.0],
+            [1.0, f64::NAN, 0.0],
+            [0.0, 1.0, f64::NAN],
+            [f64::INFINITY, 0.0, -1.0],
+            [0.0, f64::NEG_INFINITY, -1.0],
+        ] {
+            let orientation = PoseOrientation::Grasp {
+                approach: Approach::Direction(direction),
+                jaw_yaw_radians: 0.0,
+            };
+            assert_eq!(
+                grasp_rotation(Approach::Direction(direction), 0.0, JawClosingAxis::X),
+                Err(OrientationRefusal::ZeroApproach),
+                "expected refusal for {direction:?}"
+            );
+            assert_eq!(
+                pose_orientation_rotation(orientation, JawClosingAxis::X),
+                Err(OrientationRefusal::ZeroApproach),
+                "expected refusal for {direction:?}"
+            );
+            assert_eq!(
+                pose_orientation_quaternion(orientation, JawClosingAxis::X),
+                Err(OrientationRefusal::ZeroApproach),
+                "expected refusal for {direction:?}"
+            );
+        }
     }
 
     #[test]

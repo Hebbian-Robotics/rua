@@ -9,6 +9,11 @@ use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
+#[cfg(test)]
+use crate::database::Database;
+use crate::database::{Connection, params};
+use crate::enrollment::{EnrollmentDatabase, EnrollmentPool};
+
 const CODE_TTL: Duration = Duration::from_mins(15);
 const MAXIMUM_CODE_FILE_BYTES: u64 = 1024;
 
@@ -114,6 +119,95 @@ pub fn issue_code(path: &Path) -> anyhow::Result<Uuid> {
     Ok(code)
 }
 
+#[derive(Clone)]
+pub(crate) enum PairingSource {
+    File(PathBuf),
+    Enrollment {
+        store: EnrollmentDatabase,
+        endpoint: String,
+        workspace: Option<Uuid>,
+        controller: String,
+    },
+}
+
+impl PairingSource {
+    pub(crate) fn for_listener(
+        file: Option<PathBuf>,
+        pool: Option<&EnrollmentPool>,
+        provisioning: &hebbian_contracts::ControllerProvisioning,
+        controller: &str,
+    ) -> Option<Self> {
+        use hebbian_contracts::ProvisionedControlGroup;
+        if let Some(path) = file {
+            return Some(Self::File(path));
+        }
+        let pool = pool?;
+        // INVARIANT: Removing a listener or disabling physical enrollment also
+        // disables outstanding codes for that template on the next startup.
+        let arm = provisioning
+            .control_groups
+            .values()
+            .find_map(|group| match group {
+                ProvisionedControlGroup::PairedSo101 { arm } => Some(arm.as_ref()),
+                ProvisionedControlGroup::Registered { .. }
+                | ProvisionedControlGroup::Profile { .. } => None,
+            });
+        let slot = pool.slots.iter().find(|slot| {
+            slot.provisioning(controller, arm)
+                .is_ok_and(|expected| &expected == provisioning)
+        })?;
+        Some(Self::Enrollment {
+            store: pool.store.clone(),
+            endpoint: slot.endpoint.clone(),
+            workspace: slot.workspace_id,
+            controller: controller.to_owned(),
+        })
+    }
+
+    pub(crate) fn redeem(&self, code: Uuid) -> anyhow::Result<bool> {
+        match self {
+            Self::File(path) => redeem_code(path, code),
+            Self::Enrollment {
+                store,
+                endpoint,
+                workspace,
+                controller,
+            } => store.redeem_pairing(controller, code, endpoint, *workspace),
+        }
+    }
+}
+
+pub(crate) fn enrollment_cutoff() -> anyhow::Result<i64> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    Ok(i64::try_from(now.saturating_sub(CODE_TTL.as_secs()))?)
+}
+
+// INVARIANT: Only a new reservation creates a code. A retry cannot recreate
+// a code that was consumed or invalidated by the operator.
+pub(crate) fn issue_enrollment_code(
+    connection: &Connection,
+    controller: &str,
+) -> anyhow::Result<()> {
+    connection.execute(
+        "INSERT INTO rua_enrollment_codes (controller_id, code) VALUES ($1, $2)",
+        params![controller, Uuid::new_v4().to_string()],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn pending_enrollment_code(
+    connection: &Connection,
+    controller: &str,
+    request: Uuid,
+) -> anyhow::Result<Option<Uuid>> {
+    connection.query_optional(
+        "SELECT code FROM rua_enrollment_codes JOIN robot_enrollments USING (controller_id)
+         WHERE controller_id = $1 AND request_id = $2 AND created_at > $3",
+        params![controller, request.to_string(), enrollment_cutoff()?],
+        |row| Uuid::parse_str(&row.get::<String>(0)?).context("Invalid enrollment code"),
+    )
+}
+
 pub(crate) fn redeem_code(path: &Path, code: Uuid) -> anyhow::Result<bool> {
     let mut file = match open_code_file(path, false) {
         Ok(file) => file,
@@ -147,8 +241,82 @@ pub(crate) fn redeem_code(path: &Path, code: Uuid) -> anyhow::Result<bool> {
 }
 
 #[cfg(test)]
+pub(crate) fn seed_enrollment(
+    database: &Database,
+    controller: &str,
+    request: Uuid,
+) -> anyhow::Result<()> {
+    database.write(|connection| {
+        let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
+        connection.execute(
+            "INSERT INTO robot_enrollments
+             (controller_id, workspace_id, name, endpoint, request_id, issuer, subject, created_at)
+             SELECT $1, id, 'bench', 'https://bench.example', $2, '', '', $3
+             FROM workspaces WHERE name = 'Default'",
+            params![controller, request.to_string(), now],
+        )?;
+        connection.execute(
+            "INSERT INTO arm_assignments (arm_id, workspace_id)
+             SELECT controller_id, workspace_id FROM robot_enrollments WHERE controller_id = $1",
+            params![controller],
+        )?;
+        issue_enrollment_code(connection, controller)
+    })
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enrollment_can_recover_only_its_own_unredeemed_code() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("rua.sqlite3");
+        let database = Database::sqlite(&path)?;
+        let request = Uuid::new_v4();
+        let controller = "bench";
+        seed_enrollment(&database, controller, request)?;
+        let pending =
+            |id| database.read(|connection| pending_enrollment_code(connection, controller, id));
+        let code = pending(request)?.context("Missing code")?;
+        assert!(pending(request)?.is_some_and(|existing| existing == code));
+        assert!(pending(Uuid::new_v4())?.is_none());
+        let restarted = EnrollmentDatabase::from(Database::sqlite(&path)?);
+        let endpoint = "https://bench.example";
+        assert!(!restarted.redeem_pairing(controller, code, "https://new.example", None)?);
+        assert!(!restarted.redeem_pairing(controller, code, endpoint, Some(Uuid::new_v4()))?);
+        assert!(!restarted.redeem_pairing(controller, Uuid::new_v4(), endpoint, None)?);
+        assert!(restarted.redeem_pairing(controller, code, endpoint, None)?);
+        assert!(pending(request)?.is_none());
+        assert!(!restarted.redeem_pairing(controller, code, endpoint, None)?);
+        Ok(())
+    }
+
+    #[test]
+    fn expired_enrollment_cannot_be_recovered_or_redeemed() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let database = Database::sqlite(&directory.path().join("rua.sqlite3"))?;
+        let request = Uuid::new_v4();
+        let controller = "bench";
+        seed_enrollment(&database, controller, request)?;
+        let pending =
+            || database.read(|connection| pending_enrollment_code(connection, controller, request));
+        let code = pending()?.context("Missing code")?;
+        database.write(|connection| {
+            connection.execute(
+                "UPDATE robot_enrollments SET created_at = 0 WHERE controller_id = $1",
+                params![controller],
+            )
+        })?;
+        assert!(pending()?.is_none());
+        assert!(!EnrollmentDatabase::from(database.clone()).redeem_pairing(
+            controller,
+            code,
+            "https://bench.example",
+            None
+        )?);
+        Ok(())
+    }
 
     #[test]
     fn codes_are_consumed_once_across_file_opens() -> anyhow::Result<()> {

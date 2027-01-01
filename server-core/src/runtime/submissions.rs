@@ -203,11 +203,19 @@ impl JobRuntime {
     }
 }
 
+impl std::str::FromStr for OperationId {
+    type Err = RequestError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::parse(value).ok_or(RequestError::InvalidOperationId)
+    }
+}
+
 impl TryFrom<&str> for OperationId {
     type Error = RequestError;
 
     fn try_from(value: &str) -> Result<Self, Self::Error> {
-        Self::parse(value).ok_or(RequestError::InvalidOperationId)
+        value.parse()
     }
 }
 

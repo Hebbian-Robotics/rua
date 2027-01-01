@@ -138,25 +138,14 @@ impl SessionKind {
 }
 
 fn session_caller(state: &Workspaces, actor: &Actor, workspace_id: String) -> SessionCaller {
-    let account = match actor {
-        Actor::Local => None,
-        Actor::ApiToken {
-            issuer, subject, ..
-        }
-        | Actor::Account {
-            issuer, subject, ..
-        }
-        | Actor::ConnectedApp {
-            issuer, subject, ..
-        } => Some(ClientAccount {
-            issuer: issuer.clone(),
-            subject: subject.clone(),
-        }),
-    };
+    let account = actor.principal().map(|principal| ClientAccount {
+        issuer: principal.issuer.to_owned(),
+        subject: principal.subject.to_owned(),
+    });
     SessionCaller {
         workspace_id,
         account,
-        catalog: state.catalog.clone(),
+        policy: state.catalog.clone(),
     }
 }
 
