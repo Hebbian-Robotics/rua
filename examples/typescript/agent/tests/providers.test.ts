@@ -411,16 +411,35 @@ test("a chat completion becomes calls or a refusal; an incomplete one throws", (
   expect(
     openaiChatTurn(chatCompletion({ message: { refusal: "no" } })).kind,
   ).toBe("refusal");
-  expect(() =>
-    openaiChatTurn(chatCompletion({ finish_reason: "length" })),
-  ).toThrow(OpenAIResponseError);
+  const usage = {
+    prompt_tokens: 10,
+    completion_tokens: 4,
+    total_tokens: 14,
+  };
+  expect(
+    openaiChatTurn(chatCompletion({ finish_reason: "length" }, { usage })),
+  ).toEqual({
+    kind: "failed",
+    message: "OpenAI chat completion incomplete: length",
+    usage: {
+      model: "local-model",
+      inputTokens: 10,
+      cachedInputTokens: 0,
+      outputTokens: 4,
+      reasoningTokens: 0,
+      cacheWriteTokens: 0,
+    },
+  });
   const twoChoices = chatCompletion({});
-  expect(() =>
+  expect(
     openaiChatTurn({
       ...twoChoices,
       choices: [...twoChoices.choices, ...twoChoices.choices],
     }),
-  ).toThrow("one completion choice");
+  ).toMatchObject({
+    kind: "failed",
+    message: "Expected one completion choice, got 2",
+  });
 });
 
 test("chat completion usage reads optional token details", () => {

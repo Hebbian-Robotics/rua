@@ -7,13 +7,10 @@ import type {
   ChatCompletionFunctionTool,
   ChatCompletionMessageParam,
 } from "openai/resources/chat/completions";
-import { OpenAIResponseError } from "./errors.js";
 import {
   type ConversationSettings,
-  encodedJpeg,
   type ModelConversation,
-  type ModelRefusal,
-  type ModelTurn,
+  type ModelResponse,
   type Observation,
   observationImages,
   parsedJsonArguments,
@@ -33,22 +30,24 @@ export function openaiChatUsage(completion: ChatCompletion): TokenUsage | null {
   };
 }
 
-export function openaiChatTurn(
-  completion: ChatCompletion,
-): ModelTurn | ModelRefusal {
+export function openaiChatTurn(completion: ChatCompletion): ModelResponse {
+  const usage = openaiChatUsage(completion);
   const [choice, ...extra] = completion.choices;
   if (choice === undefined || extra.length > 0)
-    throw new OpenAIResponseError(
-      `Expected one completion choice, got ${completion.choices.length}`,
-    );
-  const usage = openaiChatUsage(completion);
+    return {
+      kind: "failed",
+      message: `Expected one completion choice, got ${completion.choices.length}`,
+      usage,
+    };
   if (choice.finish_reason === "content_filter" || choice.message.refusal)
     return { kind: "refusal", usage };
   // WHY: Many compatible servers report "stop" even when the reply has tool calls.
   if (choice.finish_reason !== "tool_calls" && choice.finish_reason !== "stop")
-    throw new OpenAIResponseError(
-      `OpenAI chat completion incomplete: ${choice.finish_reason}`,
-    );
+    return {
+      kind: "failed",
+      message: `OpenAI chat completion incomplete: ${choice.finish_reason}`,
+      usage,
+    };
   return {
     kind: "turn",
     toolCalls: (choice.message.tool_calls ?? []).flatMap((call) =>
@@ -77,7 +76,7 @@ function observationMessage(
         {
           type: "image_url",
           image_url: {
-            url: `data:image/jpeg;base64,${encodedJpeg(jpeg)}`,
+            url: `data:image/jpeg;base64,${jpeg.toBase64()}`,
             detail: "auto",
           },
         },
@@ -160,7 +159,7 @@ export class OpenAIChatConversation implements ModelConversation {
     ];
   }
 
-  async nextTurn(signal?: AbortSignal): Promise<ModelTurn | ModelRefusal> {
+  async nextTurn(signal?: AbortSignal): Promise<ModelResponse> {
     // WHY: Keep the trimmed history, so superseded frames are released instead
     // of only being left out of the request.
     const next = nextChatRequest(this.messages);
@@ -174,6 +173,7 @@ export class OpenAIChatConversation implements ModelConversation {
       signal,
     });
     const turn = openaiChatTurn(completion);
+    if (turn.kind === "failed") return turn;
     const message = completion.choices[0]?.message;
     // CONSTRAINT: Replay the assistant message so each tool result follows its call.
     if (turn.kind === "turn" && message)
