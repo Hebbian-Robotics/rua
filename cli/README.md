@@ -47,8 +47,8 @@ On a camera host, use `rua camera devices` and
 [`rua camera publish`](../docs/cameras.md#publish-a-camera-from-another-computer).
 Neither host needs a local server.
 
-For the experimental `rua robot add` command, see
-[try robot enrollment from source](../docs/robot-enrollment.md).
+On a self-hosted server with enrollment enabled, use
+[`rua robot add`](../docs/robot-enrollment.md) to pair a robot.
 
 Run `rua update --check` to check for updates or
 `rua update` to update immediately. Set `HEBBIAN_NO_UPDATE_CHECK=1` to

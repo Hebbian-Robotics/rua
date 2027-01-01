@@ -1771,7 +1771,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "axum",
  "backon",
@@ -1807,7 +1807,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua-compiler"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "hebbian-robot-geometry",
  "hebbian-rua-contracts",
@@ -1816,7 +1816,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua-contracts"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "backon",
  "schemars",
@@ -1827,7 +1827,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua-controller"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "hdrhistogram",
@@ -1875,7 +1875,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "async-compression",
@@ -1910,7 +1910,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua-observation"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "hebbian-rua-contracts",
@@ -1925,7 +1925,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua-python"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "hebbian-rua",
  "pyo3",
@@ -1946,7 +1946,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua-server"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2009,7 +2009,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua-simulator"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "hebbian-rua-contracts",
@@ -4892,7 +4892,7 @@ checksum = "342e1478a6e1c839e7405033eabfdc954d4d5dabd39f34e83420a43a95acfb04"
 
 [[package]]
 name = "rua-media"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "axum",
  "camera-media",
