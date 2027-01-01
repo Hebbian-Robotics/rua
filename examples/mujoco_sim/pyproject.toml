@@ -3,7 +3,7 @@ name = "rua-mujoco-example"
 version = "0.1.1"
 requires-python = ">=3.12"
 dependencies = [
-    "hebbian-rua==0.3.1",
+    "hebbian-rua==0.3.2",
     "cyclopts>=5.10.0",
     "mujoco>=4.2.0",
     "numpy>=2.5.5",

@@ -3,7 +3,7 @@ name = "rua-python-examples"
 version = "0.1.1"
 requires-python = ">=3.12"
 dependencies = [
-    "hebbian-rua==0.3.1",
+    "hebbian-rua==0.3.2",
     "openai>=3.76.1",
     "anthropic>=2.25.0",
     "google-genai>=3.12.0",
