@@ -172,7 +172,8 @@ deleted. Sessions, robot records and corrections are always kept.
 ### Export history across robots
 
 The CLI in the [Python package](../hebbian_rua/client/README.md#install) exports a SQLite
-snapshot and referenced local MCAP files. Finish active recordings and
+snapshot and local MCAP files referenced by jobs or sessions, including
+sessions with no jobs. Finish active recordings and
 download archived files to their original paths first if you need their media.
 
 ```sh
@@ -191,7 +192,8 @@ in the same source snapshot as the job.
 
 | Table or view | Use |
 | --- | --- |
-| `history_archive_recordings` | Paths relative to the merged directory. Missing media has a null `relative_path`. |
+| `history_archive_artifacts` | One row per copied file, with its name, relative path, size and SHA-256 digest. |
+| `history_archive_recordings` | Recording references from jobs. Missing media has a null `relative_path`. |
 | `job_submissions` | Admitting server instance and trace context |
 | `job_events` | Submissions, steps, outcomes and recording references |
 | `agent_events` | Tasks, model turns, tool results and MCP app tool calls |
