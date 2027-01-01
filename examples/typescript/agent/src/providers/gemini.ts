@@ -1,11 +1,9 @@
 import { GoogleGenAI, type Interactions } from "@google/genai";
 import type { RobotToolResult } from "hebbian-rua";
-import { ProviderResponseError } from "./errors.js";
 import {
   type ConversationSettings,
   type ModelConversation,
-  type ModelRefusal,
-  type ModelTurn,
+  type ModelResponse,
   type Observation,
   observationImages,
   type TokenUsage,
@@ -37,17 +35,18 @@ export function geminiUsage(
 export function geminiTurn(
   model: string,
   response: GeminiInteraction,
-): ModelTurn | ModelRefusal {
+): ModelResponse {
   const usage = geminiUsage(model, response);
   if (
     (response.status !== "completed" &&
       response.status !== "requires_action") ||
     !response.id
   )
-    throw new ProviderResponseError(
-      `Gemini interaction failed: ${response.status}: ${JSON.stringify(response.errors ?? response.usage)}`,
+    return {
+      kind: "failed",
+      message: `Gemini interaction failed: ${response.status}: ${JSON.stringify(response.errors ?? response.usage)}`,
       usage,
-    );
+    };
   const toolCalls = [];
   const reasoningSummaries: string[] = [];
   for (const step of response.steps ?? []) {
@@ -114,7 +113,7 @@ export class GeminiConversation implements ModelConversation {
     this.pendingInput = [observationInput(settings.firstObservation)];
   }
 
-  async nextTurn(signal?: AbortSignal): Promise<ModelTurn | ModelRefusal> {
+  async nextTurn(signal?: AbortSignal): Promise<ModelResponse> {
     if (this.settings.reasoningEffort === "persistent")
       throw new Error("Persistent reasoning requires OpenAI");
     const request: Interactions.InteractionCreateParams.CreateModelInteractionParamsNonStreaming =
@@ -144,6 +143,7 @@ export class GeminiConversation implements ModelConversation {
       signal === undefined ? undefined : { signal },
     );
     const turn = geminiTurn(this.settings.model, response);
+    if (turn.kind === "failed") return turn;
     this.previousInteractionId = response.id;
     this.pendingInput = [];
     return {

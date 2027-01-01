@@ -145,8 +145,18 @@ interface ModelExchange {
   output: unknown;
 }
 
+export type ModelResponse =
+  | ModelTurn
+  | ModelRefusal
+  | {
+      kind: "failed";
+      message: string;
+      usage: TokenUsage | null;
+      exchange?: never;
+    };
+
 export interface ModelConversation {
-  nextTurn(signal?: AbortSignal): Promise<ModelTurn | ModelRefusal>;
+  nextTurn(signal?: AbortSignal): Promise<ModelResponse>;
   addToolResults(results: RobotToolResult[], observation?: Observation): void;
   addObservation(observation: Observation): void;
 }

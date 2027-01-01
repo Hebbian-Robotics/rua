@@ -12,7 +12,7 @@ import {
 } from "../../../../typescript-client/tests/server-fakes.js";
 import type {
   ModelConversation,
-  ModelRefusal,
+  ModelResponse,
   ModelTurn,
   Observation,
 } from "../src/providers/types.js";
@@ -334,10 +334,9 @@ export class ScriptedServer {
 }
 
 type Step =
-  | ModelTurn
-  | ModelRefusal
+  | ModelResponse
   | Error
-  | ((conversation: ScriptedConversation) => ModelTurn | ModelRefusal);
+  | ((conversation: ScriptedConversation) => ModelResponse);
 
 export type Received =
   | {
@@ -355,7 +354,7 @@ export class ScriptedConversation implements ModelConversation {
 
   constructor(private readonly steps: Step[]) {}
 
-  async nextTurn(): Promise<ModelTurn | ModelRefusal> {
+  async nextTurn(): Promise<ModelResponse> {
     const step = this.steps[this.position];
     this.position += 1;
     if (step === undefined) throw new Error("The script ran out of turns");

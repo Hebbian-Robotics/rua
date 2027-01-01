@@ -4,13 +4,11 @@ import type {
   BetaMessage,
 } from "@anthropic-ai/sdk/resources/beta/messages";
 import type { RobotToolResult } from "hebbian-rua";
-import { ProviderResponseError } from "./errors.js";
 import {
   ANTHROPIC_MAX_OUTPUT_TOKENS,
   type ConversationSettings,
   type ModelConversation,
-  type ModelRefusal,
-  type ModelTurn,
+  type ModelResponse,
   type Observation,
   observationImages,
   type TokenUsage,
@@ -33,13 +31,14 @@ export function claudeUsage(response: BetaMessage): TokenUsage {
   };
 }
 
-export function claudeTurn(response: BetaMessage): ModelTurn | ModelRefusal {
+export function claudeTurn(response: BetaMessage): ModelResponse {
   const usage = claudeUsage(response);
   if (response.stop_reason === "schema_enforcement_failed")
-    throw new ProviderResponseError(
-      "Claude response failed schema enforcement",
+    return {
+      kind: "failed",
+      message: "Claude response failed schema enforcement",
       usage,
-    );
+    };
   if (response.stop_reason === "refusal") return { kind: "refusal", usage };
   return {
     kind: "turn",
@@ -114,7 +113,7 @@ export class ClaudeConversation implements ModelConversation {
     this.addObservation(settings.firstObservation);
   }
 
-  async nextTurn(signal?: AbortSignal): Promise<ModelTurn | ModelRefusal> {
+  async nextTurn(signal?: AbortSignal): Promise<ModelResponse> {
     const input = {
       ...this.thread.params,
       previous_message_id: this.thread.previousMessageId,
@@ -123,8 +122,10 @@ export class ClaudeConversation implements ModelConversation {
     // request's timeout. Aborting the signal ends the stream.
     const stream = this.thread.stream(undefined, undefined, { signal });
     const response = await stream.finalMessage();
+    const turn = claudeTurn(response);
+    if (turn.kind === "failed") return turn;
     return {
-      ...claudeTurn(response),
+      ...turn,
       exchange: { responseId: response.id, input, output: response },
     };
   }
