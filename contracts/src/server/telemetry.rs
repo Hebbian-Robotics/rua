@@ -179,8 +179,7 @@ pub enum AgentHistoryPayload {
     /// own model, so the server records each call and its result without a turn.
     #[schemars(title = "AppToolCall")]
     AppToolCall {
-        /// The app's name: its product for a recognized hosted app, otherwise the
-        /// name it registered with.
+        /// The app's recognized product name or the name it registered with.
         app: String,
         tool_call_id: String,
         tool: String,

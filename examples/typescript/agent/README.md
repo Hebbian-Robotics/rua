@@ -38,7 +38,7 @@ OpenAI defaults to GPT-6.3 Astra. Pass `--model` to select another model.
 Reasoning effort defaults to High. On GPT-6.3 Astra, pass
 `--reasoning-effort persistent` or select
 **Persistent** under **Run options** in the viewer. The agent
-polls OpenAI in background mode and includes the hosted clock on each turn.
+polls OpenAI in background mode and includes OpenAI’s clock tool on each turn.
 The deadline is 24 hours and includes time spent waiting on robot tools.
 
 Use `--camera wrist,overhead` to select views. The model receives available

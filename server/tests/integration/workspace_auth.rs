@@ -42,7 +42,7 @@ async fn account_tokens_enforce_scope_and_revoke_control() -> anyhow::Result<()>
 
 #[tokio::test]
 async fn shared_routes_coexist_with_protected_controller_management() -> anyhow::Result<()> {
-    exercise_workspace_auth(Scenario::HostedManagement).await
+    exercise_workspace_auth(Scenario::ControllerMembershipRequired).await
 }
 
 #[tokio::test]
@@ -58,7 +58,7 @@ async fn only_the_enrolling_workspace_admin_can_retry_an_unpaired_robot() -> any
 enum Scenario {
     Enrollment,
     AccountTokens,
-    HostedManagement,
+    ControllerMembershipRequired,
     RobotRetirement,
 }
 
@@ -103,7 +103,7 @@ async fn exercise_workspace_auth(scenario: Scenario) -> anyhow::Result<()> {
         super::controller_records::configure_enrollment(&mut command, instance.path(), &checkout)
             .await?;
     }
-    if matches!(scenario, Scenario::HostedManagement) {
+    if matches!(scenario, Scenario::ControllerMembershipRequired) {
         command.env("RUA_REQUIRE_CONTROLLER_MEMBERSHIP", "true");
     }
     let mut server = command
@@ -141,7 +141,7 @@ async fn exercise_workspace_auth(scenario: Scenario) -> anyhow::Result<()> {
             );
             verify_enrollment(&client, &base, &database_path).await?;
         }
-        Scenario::HostedManagement => verify_management_auth(&base).await?,
+        Scenario::ControllerMembershipRequired => verify_management_auth(&base).await?,
         Scenario::RobotRetirement => {
             verify_robot_retirement(&client, &base, &introspection).await?;
         }

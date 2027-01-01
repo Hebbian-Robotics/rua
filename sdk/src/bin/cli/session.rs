@@ -2,7 +2,7 @@ use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hebbian_rua::hosted::parse_origin;
+use hebbian_rua::origin::parse_origin;
 use hebbian_rua::{Error, Result};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -14,11 +14,11 @@ use crate::paths::configuration_directory;
 
 #[derive(Serialize, Deserialize)]
 struct Session {
-    api_origin: HostedOrigin,
+    api_origin: Origin,
     #[serde(default)]
-    discovery_origin: Option<HostedOrigin>,
+    discovery_origin: Option<Origin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    auth_origin: Option<HostedOrigin>,
+    auth_origin: Option<Origin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     oidc: Option<OidcProvider>,
     client_id: String,
@@ -30,17 +30,17 @@ struct Session {
 #[derive(Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 #[derive(Clone)]
-struct HostedOrigin(Url);
+struct Origin(Url);
 
-impl TryFrom<String> for HostedOrigin {
+impl TryFrom<String> for Origin {
     type Error = Error;
     fn try_from(value: String) -> Result<Self> {
         parse_origin(&value).map(Self)
     }
 }
 
-impl From<HostedOrigin> for String {
-    fn from(value: HostedOrigin) -> Self {
+impl From<Origin> for String {
+    fn from(value: Origin) -> Self {
         value.0.into()
     }
 }
@@ -149,9 +149,9 @@ impl SessionStore {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct CloudLoginProfile {
-    api_url: HostedOrigin,
-    auth_url: Option<HostedOrigin>,
+struct LoginProfile {
+    api_url: Origin,
+    oauth: Option<oauth::OAuthEndpoints>,
     oidc_issuer: Option<String>,
     #[serde(default = "default_oidc_scopes")]
     scopes: Vec<String>,
@@ -162,20 +162,27 @@ fn default_oidc_scopes() -> Vec<String> {
     vec!["openid".into(), "offline_access".into()]
 }
 
-fn provider<'a>(
-    auth_origin: Option<&'a HostedOrigin>,
-    oidc: Option<&'a OidcProvider>,
-) -> Result<Provider<'a>> {
-    match (auth_origin, oidc) {
-        (Some(origin), None) => Ok(Provider::Supabase(&origin.0)),
-        (None, Some(oidc)) => Ok(Provider::Oidc(oidc)),
-        _ => Err(Error::Connection(
-            "RUA sign-in requires exactly one identity provider".into(),
-        )),
+impl LoginProfile {
+    fn refresh_endpoints(
+        self,
+        session: &Session,
+        auth_origin: &Origin,
+    ) -> Result<oauth::OAuthEndpoints> {
+        if let Some(endpoints) = self.oauth
+            && self.oidc_issuer.is_none()
+            && self.api_url.0 == session.api_origin.0
+            && self.client_id == session.client_id
+            && endpoints.origin()? == auth_origin.0
+        {
+            return Ok(endpoints);
+        }
+        Err(Error::Connection(
+            "The sign-in profile changed. Run rua auth login again.".into(),
+        ))
     }
 }
 
-async fn discover_login_profile(origin: &Url) -> Result<CloudLoginProfile> {
+async fn discover_login_profile(origin: &Url) -> Result<LoginProfile> {
     let mut profile_url = origin.clone();
     profile_url.set_path("/rua-cloud.json");
     let profile_error = |error: reqwest::Error| {
@@ -200,17 +207,24 @@ async fn discover_login_profile(origin: &Url) -> Result<CloudLoginProfile> {
 
 pub(super) async fn login(discovery_origin: &str) -> Result<Url> {
     let discovery_origin = parse_origin(discovery_origin)?;
-    let CloudLoginProfile {
+    let LoginProfile {
         api_url: api_origin,
-        auth_url: auth_origin,
+        oauth,
         oidc_issuer,
         scopes,
         client_id,
     } = discover_login_profile(&discovery_origin).await?;
-    let oidc = match (auth_origin.as_ref(), oidc_issuer) {
-        (Some(_), None) if uuid::Uuid::parse_str(&client_id).is_ok() => None,
+    let directory = configuration_directory()?;
+    let (tokens, auth_origin, oidc) = match (oauth, oidc_issuer) {
+        (Some(endpoints), None) => {
+            let origin = endpoints.origin()?;
+            let tokens = oauth::sign_in(Provider::OAuth(&endpoints), &client_id).await?;
+            (tokens, Some(Origin(origin)), None)
+        }
         (None, Some(issuer)) if scopes.iter().any(|scope| scope == "openid") => {
-            Some(oauth::discover_oidc(issuer, scopes).await?)
+            let provider = oauth::discover_oidc(issuer, scopes).await?;
+            let tokens = oauth::sign_in(Provider::Oidc(&provider), &client_id).await?;
+            (tokens, None, Some(provider))
         }
         _ => {
             return Err(Error::Connection(
@@ -218,12 +232,10 @@ pub(super) async fn login(discovery_origin: &str) -> Result<Url> {
             ));
         }
     };
-    let directory = configuration_directory()?;
-    let tokens = oauth::sign_in(provider(auth_origin.as_ref(), oidc.as_ref())?, &client_id).await?;
     let expires_at = now()?.saturating_add(tokens.expires_in);
     SessionStore::lock(&directory)?.write(&Session {
         api_origin: api_origin.clone(),
-        discovery_origin: Some(HostedOrigin(discovery_origin)),
+        discovery_origin: Some(Origin(discovery_origin)),
         auth_origin,
         oidc,
         client_id,
@@ -388,7 +400,7 @@ impl RobotSession {
 }
 
 fn sign_in_required() -> Error {
-    Error::Connection("Run rua auth login to use this hosted RUA API".into())
+    Error::Connection("Run rua auth login to use this RUA API".into())
 }
 
 async fn saved_bearer(
@@ -431,12 +443,22 @@ async fn refresh_saved_bearer(
         return Ok(None);
     }
     if session.expires_at <= now()?.saturating_add(REFRESH_WINDOW_SECONDS) {
-        let tokens = oauth::refresh(
-            provider(session.auth_origin.as_ref(), session.oidc.as_ref())?,
-            &session.client_id,
-            &session.refresh_token,
-        )
-        .await?;
+        let endpoints;
+        let provider = match (&session.auth_origin, &session.oidc) {
+            (Some(origin), None) => {
+                let discovery = session
+                    .discovery_origin
+                    .as_ref()
+                    .unwrap_or(&session.api_origin);
+                endpoints = discover_login_profile(&discovery.0)
+                    .await?
+                    .refresh_endpoints(&session, origin)?;
+                Provider::OAuth(&endpoints)
+            }
+            (None, Some(oidc)) => Provider::Oidc(oidc),
+            _ => return Err(sign_in_required()),
+        };
+        let tokens = oauth::refresh(provider, &session.client_id, &session.refresh_token).await?;
         session.update(tokens)?;
         store.write(&session)?;
     }
@@ -474,7 +496,10 @@ mod tests {
 
         let valid_profile = serde_json::json!({
             "apiUrl": "https://api.example.com",
-            "authUrl": "https://auth.example.com",
+            "oauth": {
+                "authorizationEndpoint": "https://auth.example.com/login",
+                "tokenEndpoint": "https://auth.example.com/exchange"
+            },
             "clientId": "36aab30b-eb3f-4e3d-b1ed-67c85cce6618"
         });
         let redirect_profile = valid_profile.clone();
@@ -520,17 +545,58 @@ mod tests {
                 let profile = result?;
                 assert_eq!(profile.api_url.0.as_str(), expected_api);
                 assert_eq!(
-                    profile
-                        .auth_url
-                        .expect("legacy identity provider")
-                        .0
-                        .as_str(),
+                    profile.oauth.expect("OAuth endpoints").origin()?.as_str(),
                     "https://auth.example.com/"
                 );
                 assert_eq!(profile.client_id, "36aab30b-eb3f-4e3d-b1ed-67c85cce6618");
             } else {
                 assert!(result.is_err());
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn refresh_rejects_a_changed_client_api_or_authorization_server() -> Result<()> {
+        let origin = Origin(parse_origin("https://identity.example")?);
+        let session = Session {
+            api_origin: Origin(parse_origin("https://api.example")?),
+            discovery_origin: None,
+            auth_origin: Some(origin.clone()),
+            oidc: None,
+            client_id: "robot-cli".into(),
+            access_token: "expired".into(),
+            refresh_token: "private".into(),
+            expires_at: 0,
+        };
+        let profile = serde_json::json!({
+            "apiUrl": "https://api.example",
+            "clientId": "robot-cli",
+            "oauth": {
+                "authorizationEndpoint": "https://identity.example/consent",
+                "tokenEndpoint": "https://identity.example/exchange"
+            }
+        });
+        for patch in [
+            serde_json::json!({"apiUrl": "https://other.example"}),
+            serde_json::json!({"clientId": "another-client"}),
+            serde_json::json!({"oidcIssuer": "https://identity.example"}),
+            serde_json::json!({"oauth": {
+                "authorizationEndpoint": "https://identity.example/consent",
+                "tokenEndpoint": "https://other.example/exchange"
+            }}),
+            serde_json::json!({"oauth": {
+                "authorizationEndpoint": "https://other.example/consent",
+                "tokenEndpoint": "https://other.example/exchange"
+            }}),
+        ] {
+            let mut changed = profile.clone();
+            changed
+                .as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
+            let updated: LoginProfile = serde_json::from_value(changed).unwrap();
+            assert!(updated.refresh_endpoints(&session, &origin).is_err());
         }
         Ok(())
     }
@@ -601,7 +667,7 @@ mod tests {
         let directory = tempfile::tempdir().map_err(|error| io_error(&error))?;
         let api_origin = parse_origin("https://api.example.com")?;
         SessionStore::lock(directory.path())?.write(&Session {
-            api_origin: HostedOrigin(api_origin.clone()),
+            api_origin: Origin(api_origin.clone()),
             discovery_origin: None,
             auth_origin: None,
             oidc: Some(provider),
@@ -638,11 +704,11 @@ mod tests {
             listener.local_addr().map_err(|error| io_error(&error))?
         ))?;
         SessionStore::lock(directory.path())?.write(&Session {
-            api_origin: HostedOrigin(origin.clone()),
+            api_origin: Origin(origin.clone()),
             discovery_origin: None,
-            auth_origin: Some(HostedOrigin(origin.clone())),
+            auth_origin: Some(Origin(origin.clone())),
             oidc: None,
-            client_id: uuid::Uuid::new_v4().to_string(),
+            client_id: "robot-cli".into(),
             access_token: "current".into(),
             refresh_token: "refresh".into(),
             expires_at: now()? + 30,
@@ -652,19 +718,32 @@ mod tests {
         let release = Arc::new(Notify::new());
         let handler_started = Arc::clone(&started);
         let handler_release = Arc::clone(&release);
-        let app = Router::new().route(
-            "/auth/v1/oauth/token",
-            routing::post(move || async move {
-                handler_started.notify_one();
-                handler_release.notified().await;
-                Json(serde_json::json!({
-                    "access_token": "updated",
-                    "refresh_token": "rotated",
-                    "token_type": "bearer",
-                    "expires_in": 3600
-                }))
-            }),
-        );
+        let profile = serde_json::json!({
+            "apiUrl": origin.as_str(),
+            "oauth": {
+                "authorizationEndpoint": origin.join("/login").unwrap().as_str(),
+                "tokenEndpoint": origin.join("/exchange").unwrap().as_str()
+            },
+            "clientId": "robot-cli"
+        });
+        let app = Router::new()
+            .route(
+                "/rua-cloud.json",
+                routing::get(move || async move { Json(profile) }),
+            )
+            .route(
+                "/exchange",
+                routing::post(move || async move {
+                    handler_started.notify_one();
+                    handler_release.notified().await;
+                    Json(serde_json::json!({
+                        "access_token": "updated",
+                        "refresh_token": "rotated",
+                        "token_type": "bearer",
+                        "expires_in": 3600
+                    }))
+                }),
+            );
         let oauth = tokio::spawn(async move { axum::serve(listener, app).await });
         let credentials = RobotSession {
             origin,

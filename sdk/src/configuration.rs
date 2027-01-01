@@ -68,7 +68,7 @@ impl ConfigurationClient {
     /// # Errors
     /// Rejects invalid origins, path segments and credentials.
     pub fn with_prefix(origin: &str, prefix: &[&str], group: &str, bearer: &str) -> Result<Self> {
-        let origin = crate::hosted::parse_origin(origin)?;
+        let origin = crate::origin::parse_origin(origin)?;
         if prefix.iter().copied().chain([group]).any(|segment| {
             segment.is_empty()
                 || !segment

@@ -4,7 +4,7 @@ use reqwest::Url;
 
 use crate::error::{Error, Result};
 
-/// Validate a hosted HTTPS origin. Loopback HTTP is accepted for development.
+/// Validate an HTTPS origin. Loopback HTTP is accepted for development.
 ///
 /// # Errors
 ///
@@ -12,7 +12,7 @@ use crate::error::{Error, Result};
 /// query, a fragment, or an unsupported scheme.
 pub fn parse_origin(value: &str) -> Result<Url> {
     let origin =
-        Url::parse(value).map_err(|_| Error::Connection("invalid hosted RUA API origin".into()))?;
+        Url::parse(value).map_err(|_| Error::Connection("invalid RUA API origin".into()))?;
     let supported_scheme = match origin.scheme() {
         "https" => origin.host().is_some(),
         "http" => origin
@@ -23,7 +23,7 @@ pub fn parse_origin(value: &str) -> Result<Url> {
     if !supported_scheme || origin.as_str() != format!("{}/", origin.origin().ascii_serialization())
     {
         return Err(Error::Connection(
-            "hosted RUA API origin must use HTTPS or loopback HTTP without a path".into(),
+            "RUA API origin must use HTTPS or loopback HTTP without a path".into(),
         ));
     }
     Ok(origin)

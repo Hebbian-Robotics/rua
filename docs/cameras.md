@@ -84,7 +84,7 @@ precedence over these files.
 ## Publish a camera from another computer
 
 On the camera computer, [install the RUA CLI](../cli/README.md#install-and-run-the-cli)
-for Linux or macOS. The release includes the publisher. For a hosted robot,
+for Linux or macOS. The release includes the publisher. For a robot that requires sign-in,
 sign in and choose a robot and a local capture device.
 
 ```sh
@@ -150,25 +150,25 @@ rua camera devices
 rua camera publish --camera-id "$CAMERA_ID" --name bench --device "$DEVICE"
 ```
 
-Use your hosted admin session or supply the publisher credential through
+Use your administrator sign-in or supply the publisher credential through
 `RUA_API_TOKEN` for that process. Verify the lens manually when devices have
 identical labels. Update `robots` at the current revision to grant viewing
 access. Changing viewers keeps the publisher in the same room.
 
-### Configure hosted camera publishing
+### Configure camera publishing through a gateway
 
-For a hosted server with several controllers, set a top-level
+For a server with several controllers, set a top-level
 `media_room_namespace` to a deployment-specific UUID to keep controller and
 shared camera rooms stable across server restarts. Use a distinct UUID for
 each deployment. When changing workspace ownership, rotate the namespace and
 reconnect publishers.
 
-A hosted origin needs LiveKit enabled and a dedicated issuer credential. Generate
+The server needs LiveKit enabled and a dedicated issuer credential. Generate
 one random UUID per deployment with `uuidgen --random` on Linux or `uuidgen` on
 macOS. Store it in the deployment secrets and configure both sides:
 
-1. Set `RUA_CAMERA_PUBLISH_ISSUER_TOKEN` in the RUA server environment, including
-   for a hosted server that serves only one arm.
+1. Set `RUA_CAMERA_PUBLISH_ISSUER_TOKEN` in the RUA server environment, even
+   if the server serves only one arm.
 2. Configure the gateway to check the user's arm assignment, then send the issuer
    credential as `Authorization: Bearer <issuer-credential>` when forwarding
    `POST /v1/robots/{robot_id}/media/camera-publish-token`. Replace the user's authorization header.
@@ -191,7 +191,7 @@ regular RUA login.
    curl --fail "http://127.0.0.1:8792/v1/robots/$ROBOT/media/access-token"
    ```
 
-2. Open the [hosted LiveKit Cameras page](https://hebbian-robotics.github.io/livekit-cameras/)
+2. Open the [LiveKit Cameras page](https://hebbian-robotics.github.io/livekit-cameras/)
    and select **Room viewer**.
 3. Paste the response’s `server_url` and `token` into the URL and token fields,
    then connect. The browser can preview the room's camera tracks while the
@@ -278,7 +278,7 @@ cargo run --locked -p hebbian-rua --bin rua -- camera snapshot wrist --out wrist
 ```
 
 If you installed the release wheel, use [its `rua` command](../cli/README.md).
-Use the [hosted room viewer](#watch-a-usb-camera) for live playback.
+Use the [room viewer](#watch-a-usb-camera) for live playback.
 
 ## When LiveKit Cloud is unavailable
 

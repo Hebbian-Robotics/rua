@@ -58,15 +58,35 @@ struct OidcMetadata {
     token_endpoint_auth_methods_supported: Vec<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct OAuthEndpoints {
+    authorization_endpoint: String,
+    token_endpoint: String,
+}
+
+impl OAuthEndpoints {
+    pub fn origin(&self) -> Result<Url> {
+        let authorization = provider_url(&self.authorization_endpoint)?;
+        let token = provider_url(&self.token_endpoint)?;
+        if authorization.origin() != token.origin() {
+            return Err(Error::Connection(
+                "OAuth endpoints must share an origin".into(),
+            ));
+        }
+        hebbian_rua::origin::parse_origin(&token.origin().ascii_serialization())
+    }
+}
+
 pub(super) enum Provider<'a> {
-    Supabase(&'a Url),
+    OAuth(&'a OAuthEndpoints),
     Oidc(&'a OidcProvider),
 }
 
 fn provider_url(value: &str) -> Result<Url> {
     let url = Url::parse(value)
         .map_err(|_| Error::Connection("invalid RUA identity provider URL".into()))?;
-    hebbian_rua::hosted::parse_origin(&url.origin().ascii_serialization())?;
+    hebbian_rua::origin::parse_origin(&url.origin().ascii_serialization())?;
     if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
         return Err(Error::Connection(
             "invalid RUA identity provider URL".into(),
@@ -128,17 +148,10 @@ fn oauth_client(provider: &Provider<'_>, client_id: &str) -> Result<OAuthClient>
         return Err(Error::Connection("RUA sign-in requires a client ID".into()));
     }
     let (authorization_endpoint, token_endpoint) = match provider {
-        Provider::Supabase(origin) => {
-            let endpoint = |path| {
-                origin
-                    .join(path)
-                    .map_err(|_| Error::Connection("invalid RUA authorization server URL".into()))
-            };
-            (
-                endpoint("/auth/v1/oauth/authorize")?,
-                endpoint("/auth/v1/oauth/token")?,
-            )
-        }
+        Provider::OAuth(endpoints) => (
+            provider_url(&endpoints.authorization_endpoint)?,
+            provider_url(&endpoints.token_endpoint)?,
+        ),
         Provider::Oidc(provider) => (
             provider_url(&provider.authorization_endpoint)?,
             provider_url(&provider.token_endpoint)?,
@@ -235,7 +248,7 @@ pub(super) async fn sign_in(provider: Provider<'_>, client_id: &str) -> Result<S
         .authorize_url(CsrfToken::new_random)
         .set_pkce_challenge(challenge);
     let (authorization, expected_issuer) = match provider {
-        Provider::Supabase(_) => (authorization, None),
+        Provider::OAuth(_) => (authorization, None),
         Provider::Oidc(provider) => (
             authorization.add_scopes(provider.scopes.iter().cloned().map(Scope::new)),
             Some(provider.issuer.clone()),

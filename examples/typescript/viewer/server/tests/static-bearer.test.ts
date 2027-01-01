@@ -13,8 +13,8 @@ const jwt = `header.${Buffer.from(
   JSON.stringify({ iss: "https://api.hebbianrobotics.com" }),
 ).toString("base64url")}.signature`;
 
-const formerCloudIssuerJwt = `header.${Buffer.from(
-  JSON.stringify({ iss: "https://mybtjxwounfbatvdperz.supabase.co/auth/v1" }),
+const externalIssuerJwt = `header.${Buffer.from(
+  JSON.stringify({ iss: "https://identity.example.org/realm" }),
 ).toString("base64url")}.signature`;
 
 test("only a RUA Cloud account token selects Hebbian RUA Cloud implicitly", () => {
@@ -24,7 +24,7 @@ test("only a RUA Cloud account token selects Hebbian RUA Cloud implicitly", () =
   for (const token of [
     `rua_account_${"a".repeat(64)}`,
     "opaque-token",
-    formerCloudIssuerJwt,
+    externalIssuerJwt,
     jwt,
   ]) {
     expect(() => defaultApiUrlForToken(token)).toThrow(
@@ -34,7 +34,7 @@ test("only a RUA Cloud account token selects Hebbian RUA Cloud implicitly", () =
 });
 
 test("the viewer sends a JWT to the configured API without calling the RUA CLI", async () => {
-  const token = formerCloudIssuerJwt;
+  const token = externalIssuerJwt;
   const requests: {
     path: string | undefined;
     authorization: string | undefined;

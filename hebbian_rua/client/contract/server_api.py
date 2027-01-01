@@ -64,7 +64,7 @@ class AppToolCall(BaseModel):
     app: Annotated[
         str,
         Field(
-            description="The app's name: its product for a recognized hosted app, otherwise the\nname it registered with."
+            description="The app's recognized product name or the name it registered with."
         ),
     ]
     arguments: Any

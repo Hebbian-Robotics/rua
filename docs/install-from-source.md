@@ -132,7 +132,7 @@ RUA_DATABASE_URL="sqlite://$HOME/.local/share/rua/lab.sqlite3" \
 ```
 
 For PostgreSQL, give the server role a dedicated database where it can
-create the `rua_server` schema and its tables. PostgreSQL works without Supabase.
+create the `rua_server` schema and its tables.
 Keep credentials on the server. This example assumes a local database and
 role named `rua`, with any required password supplied in `PGPASSWORD`.
 You can explicitly disable TLS on a numeric loopback address.

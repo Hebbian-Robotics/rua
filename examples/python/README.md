@@ -60,7 +60,7 @@ uv run agent_quickstart.py --provider openai \
 ```
 
 Add `--persistent-reasoning` to opt in on GPT-6.3 Astra. The example polls
-OpenAI in background mode and includes the hosted clock on each turn. The
+OpenAI in background mode and includes OpenAI’s clock tool on each turn. The
 deadline is 24 hours and includes time spent waiting on robot tools.
 
 The example checks the selected group's capabilities with `describe_robot()`.

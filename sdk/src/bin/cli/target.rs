@@ -11,8 +11,8 @@ use std::sync::Arc;
 use hebbian_rua::{ConnectOptions, Error, RobotSelector, RuaApi, RuaClient};
 use serde::{Deserialize, Serialize};
 
-use crate::hosted_session;
 use crate::paths::configuration_directory;
+use crate::session;
 
 /// The API and the robot a command operates.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,7 +34,7 @@ impl Target {
     pub(super) async fn resolve(api_url: Option<&str>, robot: Option<&str>) -> Result<Self, Error> {
         let saved = read_saved()?;
         let account_api = if api_url.is_none() && saved.is_none() {
-            hosted_session::default_api_origin().await?
+            session::default_api_origin().await?
         } else {
             None
         };
@@ -124,7 +124,7 @@ pub(super) async fn with_api<T, E: From<Error>>(
 ) -> Result<T, E> {
     let explicit_token = crate::read_bearer_token()?;
     if explicit_token.is_none()
-        && let Some(origin) = hosted_session::signed_in_api_origin(api_url).await?
+        && let Some(origin) = session::signed_in_api_origin(api_url).await?
     {
         return with_signed_in_api(origin, api_url, request).await;
     }
@@ -138,7 +138,7 @@ pub(super) async fn with_signed_in_api<T, E: From<Error>>(
     api_url: &str,
     request: impl AsyncFnOnce(&RuaApi) -> Result<T, E>,
 ) -> Result<T, E> {
-    let credentials = Arc::new(hosted_session::RobotSession::new(origin)?);
+    let credentials = Arc::new(session::RobotSession::new(origin)?);
     let provider = Arc::clone(&credentials);
     let api = RuaApi::open_with_token_provider(api_url, move || {
         let provider = Arc::clone(&provider);

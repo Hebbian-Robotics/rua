@@ -85,7 +85,7 @@ keepalives. The SDKs [resume each independently](../server-core/src/server_api/h
 | Run telemetry (`run`) | `X-RUA-Run-Cursor` with `<server-instance>:<sequence>` | `run_resync` and a fresh run snapshot |
 
 Omit the run cursor or send `latest` for the current snapshot. The response
-returns the server instance in `X-RUA-Run-Cursor`. After a hosted
+returns the server instance in `X-RUA-Run-Cursor`. After a
 `rua_stream_rotate` marker and clean close, reopen the authenticated stream
 with both saved cursors. The marker has no ID. Handle failed reconnects
 as ordinary disconnects.

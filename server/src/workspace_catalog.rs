@@ -194,7 +194,10 @@ pub struct VerifiedWorkspaceIdentity {
 
 pub enum WorkspaceLoginProfile {
     OpenIdConnect,
-    OAuthAuthorizationOrigin(reqwest::Url),
+    OAuth {
+        authorization_endpoint: reqwest::Url,
+        token_endpoint: reqwest::Url,
+    },
 }
 
 #[async_trait]

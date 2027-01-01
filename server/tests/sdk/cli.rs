@@ -857,7 +857,7 @@ async fn installed_cli_discovers_assigned_control_groups_and_keeps_credentials_o
             Run {
                 output: tokio::time::timeout(Duration::from_secs(15), command.output())
                     .await
-                    .expect("the hosted command finishes")
+                    .expect("the CLI command finishes")
                     .expect("the installed binary runs"),
             }
         }
@@ -891,7 +891,7 @@ async fn installed_cli_discovers_assigned_control_groups_and_keeps_credentials_o
     Ok(())
 }
 
-fn write_expired_hosted_session(
+fn write_expired_saved_session(
     installation: &std::path::Path,
     origin: &str,
 ) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
@@ -910,7 +910,7 @@ fn write_expired_hosted_session(
         &serde_json::json!({
             "api_origin": origin,
             "auth_origin": origin,
-            "client_id": uuid::Uuid::new_v4(),
+            "client_id": "test-cli",
             "access_token": "expired-test-access",
             "refresh_token": "test-refresh",
             "expires_at": 0,
@@ -932,12 +932,21 @@ async fn installed_cli_refreshes_an_expired_session_once_for_concurrent_commands
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let origin = format!("http://{address}/");
-    let session_path = write_expired_hosted_session(install.path(), &origin)?;
+    let session_path = write_expired_saved_session(install.path(), &origin)?;
     let used_refresh = Arc::new(AtomicBool::new(false));
     let refresh = Arc::clone(&used_refresh);
+    let profile = serde_json::json!({
+        "apiUrl": origin,
+        "clientId": "test-cli",
+        "oauth": {
+            "authorizationEndpoint": format!("{origin}authorize"),
+            "tokenEndpoint": format!("{origin}exchange")
+        }
+    });
     let routes = axum::Router::new()
+        .route("/rua-cloud.json", axum::routing::get(move || async move { axum::Json(profile) }))
         .route(
-            "/auth/v1/oauth/token",
+            "/exchange",
             axum::routing::post(
                 move |Form(fields): Form<std::collections::HashMap<String, String>>| async move {
                     if fields.get("grant_type").map(String::as_str) != Some("refresh_token")
@@ -992,7 +1001,7 @@ async fn installed_cli_refreshes_an_expired_session_once_for_concurrent_commands
             Run {
                 output: tokio::time::timeout(Duration::from_secs(15), command.output())
                     .await
-                    .expect("the hosted command finishes")
+                    .expect("the CLI command finishes")
                     .expect("the installed binary runs"),
             }
         }
@@ -1019,7 +1028,7 @@ async fn installed_cli_refreshes_an_expired_session_once_for_concurrent_commands
     server.abort();
     Ok(())
 }
-fn write_hosted_session(
+fn write_saved_session(
     installation: &std::path::Path,
     api_origin: &str,
     discovery_origin: &str,
@@ -1080,7 +1089,11 @@ fn bearer_probe(
     )
 }
 
-async fn run_hosted(rua: &std::path::Path, install: &std::path::Path, arguments: &[&str]) -> Run {
+async fn run_signed_in_cli(
+    rua: &std::path::Path,
+    install: &std::path::Path,
+    arguments: &[&str],
+) -> Run {
     let mut command = tokio::process::Command::new(rua);
     command
         .args(arguments)
@@ -1092,7 +1105,7 @@ async fn run_hosted(rua: &std::path::Path, install: &std::path::Path, arguments:
     Run {
         output: tokio::time::timeout(Duration::from_secs(15), command.output())
             .await
-            .expect("the hosted command finishes")
+            .expect("the CLI command finishes")
             .expect("the installed binary runs"),
     }
 }
@@ -1107,7 +1120,7 @@ async fn installed_cli_uses_the_sign_in_origin_only_for_account_commands() -> Te
     let dashboard_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let api_origin = format!("http://{}/", api_listener.local_addr()?);
     let dashboard_origin = format!("http://{}/", dashboard_listener.local_addr()?);
-    write_hosted_session(install.path(), &api_origin, &dashboard_origin)?;
+    write_saved_session(install.path(), &api_origin, &dashboard_origin)?;
 
     let api_saw_token = Arc::new(AtomicBool::new(false));
     let api = bearer_probe(
@@ -1128,7 +1141,7 @@ async fn installed_cli_uses_the_sign_in_origin_only_for_account_commands() -> Te
     let dashboard_server =
         tokio::spawn(async move { axum::serve(dashboard_listener, dashboard).await });
 
-    let status = run_hosted(
+    let status = run_signed_in_cli(
         &rua,
         install.path(),
         &["auth", "status", "--api-url", &dashboard_origin],
@@ -1141,7 +1154,7 @@ async fn installed_cli_uses_the_sign_in_origin_only_for_account_commands() -> Te
         "the account command reached the signed-in API with its token"
     );
 
-    let robot_command = run_hosted(
+    let robot_command = run_signed_in_cli(
         &rua,
         install.path(),
         &["control-groups", "list", "--api-url", &dashboard_origin],
