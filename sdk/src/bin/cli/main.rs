@@ -248,7 +248,7 @@ async fn execute_with_client(
     target: &target::Target,
     cli: Cli,
 ) -> Result<Value, Failure> {
-    let session = Session {
+    let context = CommandContext {
         target,
         connection: cli.connection,
         options: CommandOptions {
@@ -265,12 +265,12 @@ async fn execute_with_client(
             | Command::Job(JobCommand::Run { .. })
             | Command::Debug(DebugCommand::Compilation(CompilationCommand::Run { .. }))
     ) {
-        connection::attach(server, session.connection.as_ref()).await?;
+        connection::attach(server, context.connection.as_ref()).await?;
     }
-    dispatch(server, &session, cli.command).await
+    dispatch(server, &context, cli.command).await
 }
 
-struct Session<'a> {
+struct CommandContext<'a> {
     target: &'a target::Target,
     connection: Option<ClientName>,
     options: CommandOptions,
@@ -278,10 +278,10 @@ struct Session<'a> {
 
 async fn dispatch(
     server: &RuaClient,
-    session: &Session<'_>,
+    context: &CommandContext<'_>,
     command: Command,
 ) -> Result<Value, Failure> {
-    let options = || session.options.clone();
+    let options = || context.options.clone();
     match command {
         Command::Capabilities => json_value(&server.get_server_capabilities().await?),
         Command::Describe => json_value(&server.describe_robot().await?),
@@ -296,19 +296,19 @@ async fn dispatch(
             json_value(&server.get_operation(&id).await?)
         }
         Command::Debug(DebugCommand::Compilation(command)) => {
-            compilation(server, session, command).await
+            compilation(server, context, command).await
         }
         Command::Connect(arguments) => {
             connection::connect(
                 server,
-                session.target,
+                context.target,
                 &arguments,
-                session.connection.as_ref(),
+                context.connection.as_ref(),
             )
             .await
         }
         Command::Disconnect { all } => {
-            connection::disconnect(server, all, session.connection.as_ref()).await
+            connection::disconnect(server, all, context.connection.as_ref()).await
         }
         Command::Enable { control_group } => {
             json_value(&server.enable_with(&control_group, options()).await?)
@@ -344,7 +344,7 @@ async fn dispatch(
                 .await?;
             json_value(&PosePreviewBatchResponse { results })
         }
-        Command::Job(command) => job(server, session, command).await,
+        Command::Job(command) => job(server, context, command).await,
         Command::Session(SessionCommand::Status) => json_value(&server.get_session().await?),
         Command::Session(SessionCommand::List { last }) => {
             let from_unix_nano = last.map(|age| UnixNanos::now().minus(age));
@@ -440,7 +440,7 @@ fn parse_camera_names(names: Vec<String>) -> Result<Vec<SnapshotName>, Failure> 
 
 async fn compilation(
     server: &RuaClient,
-    session: &Session<'_>,
+    context: &CommandContext<'_>,
     command: CompilationCommand,
 ) -> Result<Value, Failure> {
     match command {
@@ -464,7 +464,7 @@ async fn compilation(
             let handle = server
                 .start_compiled_job_execution(
                     &id,
-                    session.options.expected_revisions.clone(),
+                    context.options.expected_revisions.clone(),
                     prior_job_run,
                     Vec::new(),
                     purpose,
@@ -511,7 +511,7 @@ struct PreviewCandidateInput {
 
 async fn job(
     server: &RuaClient,
-    session: &Session<'_>,
+    context: &CommandContext<'_>,
     command: JobCommand,
 ) -> Result<Value, Failure> {
     match command {
@@ -530,7 +530,7 @@ async fn job(
                     server,
                     &control_group,
                     takeover,
-                    session
+                    context
                         .options
                         .expected_revisions
                         .get(&control_group)
@@ -551,7 +551,7 @@ async fn job(
                     request,
                     purpose,
                     hebbian_rua::JobSubmissionOptions {
-                        expected_revisions: session.options.expected_revisions.clone(),
+                        expected_revisions: context.options.expected_revisions.clone(),
                         capture_cameras: cameras,
                         ..Default::default()
                     },
