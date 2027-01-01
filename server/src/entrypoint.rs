@@ -33,6 +33,7 @@ pub struct WorkspaceExtensions {
     pub identity: Option<WorkspaceIdentityFactory>,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct ServeExtensions {
     pub workspace: WorkspaceExtensions,
     pub recording_archive: Option<RecordingArchiveSelector>,
