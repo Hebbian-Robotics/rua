@@ -1,4 +1,4 @@
-use crate::database::{Connection, Row, params};
+use crate::database::{Connection, InventoryAuthority, Row, params};
 use anyhow::{Result, ensure};
 use hebbian_contracts::{
     Composition, HostIdentity, RecordedRobotCorrection, RobotCorrectionRequest, RobotId,
@@ -138,7 +138,7 @@ impl Store {
     ) -> Result<RobotRecord> {
         let sha256 = composition_sha256(composition)?;
         self.database.write(|connection| {
-            if let Some(policy) = self.database.inventory_policy() {
+            if let InventoryAuthority::Provisioned(policy) = self.database.inventory_authority()? {
                 // WHY: Inventory operators can regroup controllers independently
                 // of the server. Lock their assignment before reading the ID.
                 connection.with_postgres(async |transaction| {

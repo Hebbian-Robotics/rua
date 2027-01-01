@@ -7,7 +7,7 @@ use sqlx_core::{query::query, raw_sql::raw_sql, transaction::Transaction};
 use sqlx_postgres::{PgPool, PgPoolOptions, Postgres};
 use tokio::runtime::Runtime;
 
-use super::{Database, PostgresScope, SCHEMA};
+use super::{Database, PostgresDatabase, SCHEMA};
 
 // WHY: The server's fleet supervisor and database workers are synchronous.
 // Keep pooled connection IO alive across both sets of callers.
@@ -49,12 +49,11 @@ pub(crate) fn wait_for<T>(future: impl Future<Output = Result<T>>) -> Result<T> 
 }
 
 pub(super) fn begin(
-    pool: &PgPool,
+    database: &PostgresDatabase,
     write: bool,
-    scope: Option<&PostgresScope>,
 ) -> Result<Transaction<'static, Postgres>> {
     wait_for(async {
-        let mut transaction = pool.begin().await?;
+        let mut transaction = database.pool().begin().await?;
         if write {
             AdvisoryLock::ServerWrite
                 .acquire_until_commit(&mut transaction)
@@ -64,10 +63,12 @@ pub(super) fn begin(
                 .execute(&mut *transaction)
                 .await?;
         }
-        match scope {
-            Some(PostgresScope::Catalog(policy)) => policy.begin(&mut transaction).await?,
-            Some(PostgresScope::Inventory(policy)) => policy.begin(&mut transaction).await?,
-            None => {
+        match database {
+            PostgresDatabase::Catalog(catalog) => catalog.policy.begin(&mut transaction).await?,
+            PostgresDatabase::Inventory(inventory) => {
+                inventory.policy.begin(&mut transaction).await?;
+            }
+            PostgresDatabase::Server(_) => {
                 query("SET LOCAL search_path TO rua_server, pg_temp")
                     .execute(&mut *transaction)
                     .await?;
@@ -79,13 +80,11 @@ pub(super) fn begin(
 
 impl Database {
     pub(super) fn postgres(url: &str) -> Result<Self> {
-        let pool = pool(url, 6)?;
-        let mut transaction = begin(&pool, true, None)?;
+        let database = PostgresDatabase::Server(pool(url, 6)?);
+        let mut transaction = begin(&database, true)?;
         wait(query("CREATE SCHEMA IF NOT EXISTS rua_server").execute(&mut *transaction))?;
         wait(raw_sql(SCHEMA).execute(&mut *transaction))?;
         wait(transaction.commit())?;
-        Ok(Self::Postgres(std::sync::Arc::new(
-            super::PostgresDatabase { pool, scope: None },
-        )))
+        Ok(Self::Postgres(std::sync::Arc::new(database)))
     }
 }

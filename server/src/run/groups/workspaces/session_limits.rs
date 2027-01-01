@@ -45,7 +45,7 @@ impl SessionLimits {
     }
 
     pub(super) fn reserve(&self, actor: &Actor) -> Option<Vec<OwnedSemaphorePermit>> {
-        let (issuer, subject) = actor.principal()?;
+        let principal = actor.principal()?;
         let mut permits = Vec::new();
         if let Some(total) = &self.total {
             permits.push(Arc::clone(total).try_acquire_owned().ok()?);
@@ -54,7 +54,7 @@ impl SessionLimits {
             let mut accounts = self.accounts.lock().ok()?;
             accounts.retain(|_, capacity| capacity.strong_count() != 0);
             let capacity = accounts
-                .entry((issuer.to_owned(), subject.to_owned()))
+                .entry((principal.issuer.to_owned(), principal.subject.to_owned()))
                 .or_default();
             let account = capacity.upgrade().unwrap_or_else(|| {
                 let semaphore = semaphore(per_account);

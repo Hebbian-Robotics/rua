@@ -4,10 +4,8 @@ use hebbian_contracts::{
     ControllerFleet, ControllerProvisioning, ControllerProvisioningRevision, Identifier,
 };
 
-use super::{
-    ConfigurationDenial, Store,
-    approvals::{Approval, Change},
-};
+use super::{ConfigurationDenial, Store, approvals::Approval};
+use crate::inventory::ControllerChange;
 
 fn now_millis() -> u64 {
     std::time::SystemTime::now()
@@ -125,12 +123,22 @@ fn write_controller(
             // WHY: Stored JSON may omit a default supplied by the typed record.
             // Consume the approval without rewriting the same assignment.
             ProvisioningChange::Replace(target) if next.is_none() => {
-                Change::ConfirmController(target)
+                ControllerChange::Confirm(target)
             }
-            ProvisioningChange::Replace(target) => Change::CommitController(target),
-            ProvisioningChange::Retire { .. } => Change::RetireController,
+            ProvisioningChange::Replace(target) => ControllerChange::Commit(target),
+            ProvisioningChange::Retire { .. } => ControllerChange::Retire,
         };
-        return approval.apply(connection, controller.as_str(), expected, change);
+        let approved = connection.with_postgres(async |transaction| {
+            approval
+                .policy
+                .approve_controller(transaction, controller, expected, approval.proof, change)
+                .await
+        })?;
+        ensure!(
+            approved.controller == *controller && approved.revision > 0,
+            "Invalid controller approval for {controller}"
+        );
+        return Ok(approved);
     }
     let Some(next) = next else {
         return current.context("Unchanged controller has a stored revision");

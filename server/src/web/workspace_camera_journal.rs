@@ -251,7 +251,7 @@ impl JournalLock {
                 // WHY: Session locks survive transaction boundaries. Detach
                 // before acquisition so the pool can never lend out this lock.
                 let (session, acquired) = postgres::wait(async {
-                    let mut session = postgres_database.pool.acquire().await?.detach();
+                    let mut session = postgres_database.pool().acquire().await?.detach();
                     let lock = match database.workspace_policy() {
                         Some(policy) => query_scalar::<_, bool>(
                             "SELECT pg_try_advisory_lock(hashtextextended('rua/viewer-grants/' || $1, 0))",

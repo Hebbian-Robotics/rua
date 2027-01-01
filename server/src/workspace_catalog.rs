@@ -12,7 +12,7 @@ use sqlx_postgres::PgConnection;
 use uuid::Uuid;
 
 #[derive(Clone)]
-pub enum Actor {
+pub(crate) enum Actor {
     // INVARIANT: Local identifies the instance operator, not the peer address.
     // With --allow-unauthenticated remote callers share this identity.
     Local,
@@ -46,9 +46,15 @@ pub struct ConnectedApp {
     pub name: String,
 }
 
+#[derive(Clone, Copy)]
+pub struct Principal<'a> {
+    pub issuer: &'a str,
+    pub subject: &'a str,
+}
+
 impl Actor {
     #[must_use]
-    pub fn principal(&self) -> Option<(&str, &str)> {
+    pub(crate) fn principal(&self) -> Option<Principal<'_>> {
         match self {
             Self::Account {
                 issuer, subject, ..
@@ -58,13 +64,20 @@ impl Actor {
             }
             | Self::ConnectedApp {
                 issuer, subject, ..
-            } => Some((issuer, subject)),
+            } => Some(Principal { issuer, subject }),
             Self::Local => None,
         }
     }
 
+    pub(crate) fn alias_owner(&self) -> Principal<'_> {
+        self.principal().unwrap_or(Principal {
+            issuer: "",
+            subject: "",
+        })
+    }
+
     #[must_use]
-    pub fn is_operator(&self) -> bool {
+    pub(crate) fn is_operator(&self) -> bool {
         matches!(self, Self::Local | Self::Account { operator: true, .. })
     }
     pub(crate) fn can_control(&self) -> bool {
@@ -223,19 +236,11 @@ pub trait WorkspacePolicy: Send + Sync {
 
     async fn begin(&self, connection: &mut PgConnection) -> anyhow::Result<()>;
 
-    async fn identify(&self, connection: &mut PgConnection, actor: &Actor) -> anyhow::Result<()>;
-
-    // INVARIANT: These checks admit requests. The transaction must enforce
-    // authorization against current grants before committing a change.
-    fn can_create(&self, actor: &Actor) -> bool;
-    fn can_assign(&self, actor: &Actor) -> bool;
-
-    async fn control_groups(
+    async fn identify(
         &self,
         connection: &mut PgConnection,
-    ) -> anyhow::Result<Vec<CatalogControlGroup>>;
-
-    async fn robots(&self, connection: &mut PgConnection) -> anyhow::Result<Vec<RobotIdentity>>;
+        principal: Principal<'_>,
+    ) -> anyhow::Result<()>;
 
     // INVARIANT: Expose only public refusals for policy-defined SQL states.
     fn write_error(&self, _code: &str) -> Option<CatalogWriteError> {
@@ -246,14 +251,36 @@ pub trait WorkspacePolicy: Send + Sync {
     fn member_subject(&self, subject: &str) -> CatalogWrite<String>;
 
     async fn robot_access(&self, workspace: &str) -> anyhow::Result<RobotAccess>;
+}
+
+// INVARIANT: A catalog authorizes each write in the transaction before
+// revealing whether an assignment target exists, including offline arms.
+pub enum WorkspaceAuthority {
+    InstanceOperators,
+    Catalog(Arc<dyn CatalogInventory>),
+}
+
+#[async_trait]
+pub trait CatalogInventory: Send + Sync {
+    async fn control_groups(
+        &self,
+        connection: &mut PgConnection,
+    ) -> anyhow::Result<Vec<CatalogControlGroup>>;
+
+    async fn robots(&self, connection: &mut PgConnection) -> anyhow::Result<Vec<RobotIdentity>>;
 
     // INVARIANT: A route must be visible to this principal in the same namespace.
-    async fn robot_route(&self, actor: &Actor, robot: Uuid) -> anyhow::Result<Option<RobotRoute>>;
+    async fn robot_route(
+        &self,
+        principal: Principal<'_>,
+        robot: Uuid,
+    ) -> anyhow::Result<Option<RobotRoute>>;
 }
 
 pub struct PostgresCatalog {
     pub pool: sqlx_postgres::PgPool,
     pub policy: Arc<dyn WorkspacePolicy>,
+    pub authority: WorkspaceAuthority,
 }
 
 pub type CatalogWrite<T = ()> = Result<T, CatalogWriteError>;

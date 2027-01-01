@@ -1,13 +1,12 @@
 use anyhow::Result;
 
 use super::{ConfigurationDenial, Store};
-use crate::database::Connection;
-pub(super) use crate::inventory::Change;
+use crate::database::{Connection, InventoryAuthority};
 use crate::inventory::InventoryPolicy;
 
 pub(super) struct Approval<'a> {
-    policy: &'a dyn InventoryPolicy,
-    proof: &'a str,
+    pub(super) policy: &'a dyn InventoryPolicy,
+    pub(super) proof: &'a str,
 }
 
 impl Store {
@@ -16,33 +15,16 @@ impl Store {
         operator_proof: Option<&str>,
         operation: impl FnOnce(&Connection<'_>, Option<Approval<'_>>) -> Result<T>,
     ) -> Result<T> {
-        let approval = match self.database.inventory_policy() {
-            Some(policy) => Some(Approval {
+        let approval = match self.database.inventory_authority()? {
+            InventoryAuthority::Provisioned(policy) => Some(Approval {
                 policy,
                 proof: operator_proof.ok_or(ConfigurationDenial::Forbidden)?,
             }),
-            None => None,
+            InventoryAuthority::Server => None,
         };
         self.database
             .write(|connection| operation(connection, approval))
             .map_err(database_error)
-    }
-}
-
-impl Approval<'_> {
-    pub(super) fn apply<T: serde::de::DeserializeOwned>(
-        self,
-        connection: &Connection<'_>,
-        target: &str,
-        expected: u64,
-        change: Change<'_>,
-    ) -> Result<T> {
-        let approved = connection.with_postgres(async |transaction| {
-            self.policy
-                .approve(transaction, target, expected, self.proof, change)
-                .await
-        })?;
-        Ok(serde_json::from_value(approved)?)
     }
 }
 

@@ -3,13 +3,13 @@ use hebbian_contracts::{
     CameraId, CameraRecord, CameraRevision, ConfigurationRevision, GroupConfiguration,
 };
 
-use crate::database::{Connection, Database, PostgresScope, params};
+use crate::database::{Connection, Database, InventoryAuthority, PostgresDatabase, params};
+use crate::inventory::GroupChange;
 
 mod approvals;
 mod controllers;
 mod robots;
 
-use approvals::Change;
 pub(crate) use controllers::{active_adapter, insert_controller, read_controller};
 
 #[derive(Debug, Clone, Copy)]
@@ -59,11 +59,10 @@ impl Store {
                 std::env::var_os("RUA_DATABASE_URL").is_none(),
                 "Unset RUA_DATABASE_URL when supplying your own inventory"
             );
-            return Ok(Database::scoped_postgres(
-                inventory.pool,
-                PostgresScope::Inventory(inventory.policy),
-            )
-            .into());
+            return Ok(
+                Database::Postgres(std::sync::Arc::new(PostgresDatabase::Inventory(inventory)))
+                    .into(),
+            );
         }
         ensure!(
             std::env::var_os("RUA_CONFIGURATION_DATABASE_URL").is_none()
@@ -74,16 +73,16 @@ impl Store {
     }
 
     // INVARIANT: The inventory login has no general workspace privileges.
-    pub(super) fn workspace_database(&self) -> Option<Database> {
-        self.database
-            .inventory_policy()
-            .is_none()
-            .then(|| self.database.clone())
+    pub(super) fn workspace_database(&self) -> Result<Option<Database>> {
+        Ok(match self.database.inventory_authority()? {
+            InventoryAuthority::Server => Some(self.database.clone()),
+            InventoryAuthority::Provisioned(_) => None,
+        })
     }
 
     pub(super) fn require_unmanaged(&self) -> Result<()> {
         let database = self
-            .workspace_database()
+            .workspace_database()?
             .context("Set RUA_MANAGEMENT_TOKEN to serve managed inventory")?;
         let managed = database.read(|connection| {
             connection.query_row(
@@ -105,7 +104,7 @@ impl Store {
         initial: &GroupConfiguration,
     ) -> Result<ConfigurationRevision> {
         // WHY: Only a provisioning authority may create its initial group revision.
-        if self.database.inventory_policy().is_some() {
+        if let InventoryAuthority::Provisioned(_) = self.database.inventory_authority()? {
             return self.read(group);
         }
         self.database.write(|connection| {
@@ -176,11 +175,14 @@ impl Store {
             let mut current = current_revision(connection, group)?;
             ensure!(current.revision == expected, ConfigurationDenial::Stale);
             if let Some(approval) = approval {
-                let change = target.map_or(Change::VerifyGroup, Change::CommitGroup);
-                return validate_revision(
-                    group,
-                    approval.apply(connection, group, expected, change)?,
-                );
+                let change = target.map_or(GroupChange::Verify, GroupChange::Commit);
+                let approved = connection.with_postgres(async |transaction| {
+                    approval
+                        .policy
+                        .approve_group(transaction, group, expected, approval.proof, change)
+                        .await
+                })?;
+                return validate_revision(group, approved);
             }
             if let Some(configuration) = target {
                 if current.configuration == *configuration {
@@ -257,9 +259,11 @@ impl Store {
                 ConfigurationDenial::Stale
             );
             if let Some(approval) = approval {
-                return approval.apply(
-                    connection, id.as_str(), expected, Change::CommitCamera(camera),
-                );
+                let approved = connection.with_postgres(async |transaction| {
+                    approval.policy.approve_camera(transaction, id, expected, approval.proof, camera).await
+                })?;
+                ensure!(approved.id == *id && approved.revision > 0, "Invalid camera approval for {id}");
+                return Ok(approved);
             }
             if let Some(stored) = current && stored.camera == *camera {
                 return Ok(stored);
