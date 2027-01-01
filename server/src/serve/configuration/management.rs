@@ -37,7 +37,7 @@ pub(super) fn start(
     capabilities: &MediaCapabilities,
     directory: &Path,
     media_room_namespace: Option<uuid::Uuid>,
-    extensions: crate::ServerExtensions,
+    extensions: crate::entrypoint::ServeExtensions,
 ) -> Result<()> {
     ensure!(
         token.len() >= 32 && token.as_encoded_bytes().iter().all(u8::is_ascii_graphic),

@@ -179,14 +179,14 @@ fn read_settings(arguments: &ServeArguments) -> anyhow::Result<(ServerConfigurat
 pub(crate) fn check_setup(
     mut arguments: ServeArguments,
     mut web: WebSettings,
-    extensions: &crate::ServerExtensions,
+    storage: Option<crate::WorkspaceStorage>,
 ) -> anyhow::Result<()> {
     let (settings, files_directory) = read_settings(&arguments)?;
     ensure!(
         !arguments.selection.is_explicit(),
         "A setup check uses controller records and cannot select a device"
     );
-    let store = Store::open(extensions)?;
+    let store = Store::open(storage)?;
     let scratch = tempfile::tempdir()?;
     web.recordings_directory = scratch.path().join("recordings");
     arguments.trace_directory = Some(scratch.path().join("traces"));
@@ -222,14 +222,14 @@ pub(crate) fn check_setup(
 // INVARIANT: Allocate the controller and its membership in one database.
 fn enrollment_store(
     store: Option<&Store>,
-    extensions: &crate::ServerExtensions,
+    storage: Option<crate::WorkspaceStorage>,
     slots: &mut [EnrollmentSlot],
     default_media_address: std::net::SocketAddr,
 ) -> anyhow::Result<EnrollmentDatabase> {
     let inventory = store.context("Robot enrollment requires a controller inventory")?;
     let managed = inventory.database.inventory_policy().is_some();
     ensure!(
-        managed == extensions.workspace_storage.is_some(),
+        managed == storage.is_some(),
         "Robot enrollment requires matching inventory and workspace catalog"
     );
     if managed {
@@ -245,11 +245,11 @@ fn enrollment_store(
 pub(crate) fn serve(
     mut arguments: ServeArguments,
     web: &WebSettings,
-    extensions: crate::ServerExtensions,
+    extensions: crate::entrypoint::ServeExtensions,
 ) -> anyhow::Result<()> {
     let (settings, files_directory) = read_settings(&arguments)?;
     let token = std::env::var_os("RUA_MANAGEMENT_TOKEN");
-    let source = Store::open(&extensions)?;
+    let source = Store::open(extensions.workspace.storage)?;
     if token.is_none() {
         source.require_unmanaged()?;
     }
@@ -289,7 +289,7 @@ pub(crate) fn serve(
         controller_credential("enrollment")?;
         let inventory = enrollment_store(
             store.as_ref(),
-            &extensions,
+            extensions.workspace.storage,
             &mut slots,
             arguments.media_address,
         )?;

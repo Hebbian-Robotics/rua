@@ -20,9 +20,40 @@ pub struct WorkspaceStorage {
 pub struct ServerExtensions {
     pub backends: &'static [crate::Backend],
     pub policies: &'static [&'static dyn crate::policy::PolicyDefinition],
-    pub workspace_storage: Option<WorkspaceStorage>,
-    pub workspace_identity: Option<WorkspaceIdentityFactory>,
-    pub recording_archive: Option<fn() -> anyhow::Result<Option<RecordingArchiveFactory>>>,
+    pub workspace: Option<WorkspaceSelector>,
+    pub recording_archive: Option<RecordingArchiveSelector>,
+}
+
+pub type WorkspaceSelector = fn(&str) -> anyhow::Result<WorkspaceExtensions>;
+pub type RecordingArchiveSelector = fn() -> anyhow::Result<Option<RecordingArchiveFactory>>;
+
+#[derive(Clone, Copy, Default)]
+pub struct WorkspaceExtensions {
+    pub storage: Option<WorkspaceStorage>,
+    pub identity: Option<WorkspaceIdentityFactory>,
+}
+
+pub(crate) struct ServeExtensions {
+    pub workspace: WorkspaceExtensions,
+    pub recording_archive: Option<RecordingArchiveSelector>,
+}
+
+impl ServerExtensions {
+    fn configured_workspace(self) -> anyhow::Result<Option<WorkspaceExtensions>> {
+        let catalog = match std::env::var("RUA_WORKSPACE_CATALOG") {
+            Ok(catalog) => Some(catalog),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(error) => return Err(error).context("Read RUA_WORKSPACE_CATALOG"),
+        };
+        if let Some(select) = self.workspace {
+            return catalog.as_deref().map(select).transpose();
+        }
+        anyhow::ensure!(
+            matches!(catalog.as_deref(), None | Some("built-in")),
+            "This server launcher only supports the built-in workspace catalog"
+        );
+        Ok(Some(WorkspaceExtensions::default()))
+    }
 }
 
 pub fn run_controller_cli() -> anyhow::Result<()> {
@@ -122,7 +153,16 @@ fn run_command(command: Command, extensions: ServerExtensions) -> anyhow::Result
             companion::run_camera_publisher(&arguments)
         }
         Command::So101 { arguments } => companion::run_so101(&arguments),
-        Command::Serve { arguments, web } => serve::serve(*arguments, &web.settings(), extensions),
+        Command::Serve { arguments, web } => serve::serve(
+            *arguments,
+            &web.settings(),
+            ServeExtensions {
+                workspace: extensions
+                    .configured_workspace()?
+                    .context("Set RUA_WORKSPACE_CATALOG to select a workspace catalog")?,
+                recording_archive: extensions.recording_archive,
+            },
+        ),
         Command::Control(command) => run_controller_command(command),
         Command::ControllerCredential { controller } => write_controller_credential(&controller),
         Command::PairingCode { file } => write_pairing_code(&file),
@@ -148,7 +188,10 @@ fn run_command(command: Command, extensions: ServerExtensions) -> anyhow::Result
         Command::ProbeRobot { trace } => tools::probe_robot(&trace),
         Command::ReplayPolicy { trace } => tools::replay_policy(&trace),
         Command::CheckSetup { arguments, web } => {
-            serve::check_setup(*arguments, web.settings(), &extensions)
+            let storage = extensions
+                .configured_workspace()?
+                .and_then(|workspace| workspace.storage);
+            serve::check_setup(*arguments, web.settings(), storage)
         }
         Command::CheckConfig { config } => tools::check_config(&config),
         Command::Config {

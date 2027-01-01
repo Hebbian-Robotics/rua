@@ -27,6 +27,7 @@ async fn a_custom_catalog_requires_a_server_extension() -> anyhow::Result<()> {
             .output()
             .await?;
     assert!(!output.status.success());
+    assert!(!database_path.exists());
     assert!(
         String::from_utf8_lossy(&output.stderr)
             .contains("This server launcher only supports the built-in workspace catalog")

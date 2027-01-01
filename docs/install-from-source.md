@@ -302,7 +302,9 @@ its arms.
 
 ### Integrate a workspace identity provider
 
-Server integrators can supply a verifier through `ServerExtensions::workspace_identity`.
+Set [`ServerExtensions::workspace`](../server/src/entrypoint.rs) to a function
+that returns `WorkspaceExtensions` for the selected catalog. With this selector,
+`serve` requires `RUA_WORKSPACE_CATALOG`. Supply a verifier in `identity`.
 Return `SignInClient::ConnectedApp` for a token issued to an app the account
 holder connected. The app can use their robots, but has no operator access and
 cannot manage API tokens, workspaces, members or recordings.
@@ -315,9 +317,8 @@ verifies account credentials. RUA applies the workspace access policy to
 the verified identity.
 
 The built-in catalog uses the [server database](#choose-the-server-database).
-To enforce deployment-specific access rules, set
-`ServerExtensions::workspace_storage` to a
-[`WorkspaceStorage`](../server/src/entrypoint.rs). Its `catalog` factory returns
+For deployment-specific rules, supply `WorkspaceStorage` in the `storage` field.
+Its `catalog` factory returns
 [`PostgresCatalog`](../server/src/workspace_catalog.rs) with a connection pool
 and a `WorkspacePolicy` that sets up transactions and authorizes access.
 RUA manages membership, account tokens and viewer grants.

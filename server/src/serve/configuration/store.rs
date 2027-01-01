@@ -44,7 +44,7 @@ impl From<Database> for Store {
 }
 
 impl Store {
-    pub(super) fn open(extensions: &crate::ServerExtensions) -> Result<Self> {
+    pub(super) fn open(storage: Option<crate::WorkspaceStorage>) -> Result<Self> {
         // INVARIANT: An unsupported storage selection must never open a different fleet.
         for setting in ["RUA_CONFIGURATION_DIRECTORY", "RUA_WORKSPACE_DATABASE"] {
             ensure!(
@@ -52,7 +52,7 @@ impl Store {
                 "Unsupported storage setting {setting}"
             );
         }
-        if let Some(storage) = extensions.workspace_storage
+        if let Some(storage) = storage
             && let Some(inventory) = (storage.inventory)()?
         {
             ensure!(

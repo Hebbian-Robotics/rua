@@ -238,8 +238,8 @@ not change the desired ETag. Participant credentials cannot edit the group.
 
 The [built-in server database](install-from-source.md#choose-the-server-database)
 supports SQLite and PostgreSQL. If your service manages hardware assignments
-and operator approvals, set [`ServerExtensions::workspace_storage`](../server/src/entrypoint.rs)
-to a `WorkspaceStorage`. Use `catalog` to open the workspace catalog and
+and operator approvals, supply [`WorkspaceStorage`](install-from-source.md#integrate-a-workspace-identity-provider).
+Use `catalog` to open the workspace catalog and
 `inventory` to return a [`PostgresInventory`](../server/src/inventory.rs)
 with a connection pool and an `InventoryPolicy`. Leave `RUA_DATABASE_URL` unset.
 

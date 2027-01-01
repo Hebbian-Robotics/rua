@@ -540,7 +540,7 @@ pub(crate) fn run_supervised(
     capabilities: &web::MediaCapabilities,
     management: Option<Arc<dyn Management>>,
     database: Option<crate::database::Database>,
-    extensions: crate::ServerExtensions,
+    extensions: crate::entrypoint::ServeExtensions,
 ) -> anyhow::Result<()> {
     // WHY: A gateway that states each controller's provisioned control groups can require it
     // on operator routes, so a stale fleet record cannot configure the wrong robot.
@@ -552,13 +552,8 @@ pub(crate) fn run_supervised(
         Err(error) => return Err(error).context("Read RUA_REQUIRE_CONTROLLER_MEMBERSHIP"),
     };
     let shutdown_requested = shutdown_flag()?;
-    let crate::ServerExtensions {
-        workspace_storage,
-        workspace_identity,
-        recording_archive,
-        ..
-    } = extensions;
-    let recording_archive = match recording_archive {
+    let workspace = extensions.workspace;
+    let recording_archive = match extensions.recording_archive {
         Some(configure) => configure()?,
         None => crate::RecordingArchiveStorage::s3_from_environment()?
             .map(|storage| storage.into_factory(None)),
@@ -583,8 +578,8 @@ pub(crate) fn run_supervised(
                 allow_unauthenticated,
                 database,
                 require_controller_membership,
-                workspace_catalog: workspace_storage.map(|storage| storage.catalog),
-                workspace_identity,
+                workspace_catalog: workspace.storage.map(|storage| storage.catalog),
+                workspace_identity: workspace.identity,
                 recording_archive,
             },
         )?;
