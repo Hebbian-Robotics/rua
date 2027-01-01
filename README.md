@@ -139,6 +139,15 @@ measurement and a fresh camera image to decide whether to lift or try again.
 The viewer combines the agent's decisions with the **execution trace** to
 replay the task.
 
+### Checking the final scene
+
+[![25 SO-101 trials with front and wrist video in RoboColosseum](https://img.shields.io/badge/SO--101%20%C2%B7%20drawer-25%20video%20pairs-816017)](https://physicalysis.com/tools/robocolosseum?arm=so101&model=pi05&task=cube_drawer#trialView "View the results on Physicalysis")
+
+In RoboColosseum’s [SO-101 drawer task](https://github.com/RoboColosseum/robocolosseum-finetune-so101/blob/7733d412f45d634c10c297a9e86adcf7085d8162/configs/tasks.tsv), the blue cube has to end up inside the drawer and the drawer has to close.
+Compare **Trial 1** (4/4) with **Trial 3** (3/4) in the π0.5 recordings. Use **Wrist** to inspect the grasp and **Front** to check the drawer at the end.
+
+These are external reference videos. For your own sessions, see [recording and replay](docs/recording.md).
+
 ## Supported robots
 
 The [robot catalog](robots/README.md) lists supported hardware, simulator integrations and driver examples.
