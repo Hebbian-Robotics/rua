@@ -1,9 +1,8 @@
-# Try robot enrollment from source
+# Enroll a robot on a self-hosted server
 
-A workspace administrator can pair a stand-in or a calibrated SO-101.
-Another workspace member can then connect by name. It requires a server built from this
-checkout with enrollment enabled. The public cloud and released CLI do not
-offer this workflow yet.
+The experimental `rua robot add` command requires a server with enrollment
+enabled. A workspace administrator can pair a stand-in or a calibrated SO-101.
+Another workspace member can then connect by name.
 
 ## On a shared test server
 
