@@ -1,10 +1,12 @@
 use std::sync::Arc;
 
+use crate::workspace_catalog::Principal;
 use anyhow::Result;
-use hebbian_contracts::{CameraRecord, ControllerProvisioning, GroupConfiguration};
+use hebbian_contracts::{
+    CameraId, CameraRecord, CameraRevision, ConfigurationRevision, ControllerProvisioning,
+    ControllerProvisioningRevision, GroupConfiguration, Identifier,
+};
 use sqlx_postgres::{PgConnection, PgPool};
-
-use crate::workspace_catalog::Actor;
 
 pub struct PostgresInventory {
     pub pool: PgPool,
@@ -12,13 +14,22 @@ pub struct PostgresInventory {
 }
 
 #[derive(Clone, Copy)]
-pub enum Change<'a> {
-    CommitGroup(&'a GroupConfiguration),
-    VerifyGroup,
-    CommitCamera(&'a CameraRecord),
-    CommitController(&'a ControllerProvisioning),
-    ConfirmController(&'a ControllerProvisioning),
-    RetireController,
+pub enum EnrollmentAccess<'a> {
+    Reserve(Principal<'a>),
+    Redeem,
+}
+
+#[derive(Clone, Copy)]
+pub enum GroupChange<'a> {
+    Commit(&'a GroupConfiguration),
+    Verify,
+}
+
+#[derive(Clone, Copy)]
+pub enum ControllerChange<'a> {
+    Commit(&'a ControllerProvisioning),
+    Confirm(&'a ControllerProvisioning),
+    Retire,
 }
 
 // INVARIANT: Policy operations use the server's open transaction. Authorization,
@@ -27,22 +38,39 @@ pub enum Change<'a> {
 pub trait InventoryPolicy: Send + Sync {
     async fn begin(&self, connection: &mut PgConnection) -> Result<()>;
 
-    // INVARIANT: Only a controller redeeming a pairing code has no actor.
     async fn authorize_enrollment(
         &self,
         connection: &mut PgConnection,
-        actor: Option<&Actor>,
+        access: EnrollmentAccess<'_>,
     ) -> Result<()>;
 
     async fn lock_robot(&self, connection: &mut PgConnection, controller: &str) -> Result<()>;
 
-    // INVARIANT: Consume the signed proof even for an unchanged revision.
-    async fn approve(
+    async fn approve_group(
         &self,
         connection: &mut PgConnection,
-        target: &str,
+        group: &str,
         expected: u64,
         proof: &str,
-        change: Change<'_>,
-    ) -> Result<serde_json::Value>;
+        change: GroupChange<'_>,
+    ) -> Result<ConfigurationRevision>;
+
+    async fn approve_camera(
+        &self,
+        connection: &mut PgConnection,
+        id: &CameraId,
+        expected: u64,
+        proof: &str,
+        camera: &CameraRecord,
+    ) -> Result<CameraRevision>;
+
+    // INVARIANT: Confirmation consumes the proof even for an unchanged revision.
+    async fn approve_controller(
+        &self,
+        connection: &mut PgConnection,
+        controller: &Identifier,
+        expected: u64,
+        proof: &str,
+        change: ControllerChange<'_>,
+    ) -> Result<ControllerProvisioningRevision>;
 }

@@ -17,11 +17,11 @@ async fn completed_recording_can_be_replayed_off_box_within_its_scope()
     let store = Arc::new(LocalFileSystem::new_with_prefix(objects.path())?);
     let groups = ArchiveNamespace::parse("staging/groups")?;
     assert!(matches!(
-        groups.clone().join("left/recordings"),
+        groups.open_group("left/recordings", store.clone(), None),
         Err(Error::InvalidArchiveLocation)
     ));
-    let left_archive = groups.clone().join("left")?.open(store.clone());
-    let right_archive = groups.join("right")?.open(store);
+    let left_archive = groups.open_group("left", store.clone(), None)?;
+    let right_archive = groups.open_group("right", store, None)?;
     let recording = spool.path().join("recording.mcap");
     {
         let mut writer = mcap::Writer::new(std::fs::File::create(&recording)?)?;
@@ -232,7 +232,7 @@ impl recordings::ArchiveObserver for ReceiptDirectory {
             recordings::ArchiveEntry::Trace { id, .. } => id,
         };
         tokio::fs::write(
-            self.0.join(name),
+            self.0.join(receipt.storage_id).join(name),
             format!("{} {} {}", receipt.key, receipt.size_bytes, receipt.sha256),
         )
         .await
@@ -247,8 +247,11 @@ async fn archive_retries_restore_missing_receipts_before_acknowledging()
     let spool = tempfile::tempdir()?;
     let receipts = spool.path().join("receipts");
     let store = Arc::new(LocalFileSystem::new_with_prefix(objects.path())?);
-    let archive = RecordingArchive::new(store, "staging/groups/left")?
-        .with_observer(Arc::new(ReceiptDirectory(receipts.clone())));
+    let archive = ArchiveNamespace::parse("staging/groups")?.open_group(
+        "left",
+        store,
+        Some(Arc::new(ReceiptDirectory(receipts.clone()))),
+    )?;
     let file = spool.path().join("capture.mcap");
     mcap::Writer::new(std::fs::File::create(&file)?)?.finish()?;
     let bytes = std::fs::read(&file)?;
@@ -261,7 +264,8 @@ async fn archive_retries_restore_missing_receipts_before_acknowledging()
             .await
             .is_err()
     );
-    std::fs::create_dir(&receipts)?;
+    let receipts = receipts.join("left");
+    std::fs::create_dir_all(&receipts)?;
     archive.upload("take", &file).await?;
     archive.traces().upload("arm", &digest, &file).await?;
     assert_eq!(

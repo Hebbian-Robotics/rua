@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use crate::database::{Connection, Database as WorkspaceDatabase, PostgresScope};
+use crate::database::{Connection, Database as WorkspaceDatabase, PostgresDatabase};
 use anyhow::Result;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
 use axum::http::{StatusCode, header, uri::Authority};
@@ -159,10 +159,9 @@ pub(super) fn configured_catalog(
     if let Some(factory) = factory {
         let identity = access.identity().map(WorkspaceIdentityProvider::kind);
         let catalog = factory(identity)?;
-        return Ok(WorkspaceDatabase::scoped_postgres(
-            catalog.pool,
-            PostgresScope::Catalog(catalog.policy),
-        ));
+        return Ok(WorkspaceDatabase::Postgres(Arc::new(
+            PostgresDatabase::Catalog(catalog),
+        )));
     }
     match std::env::var("RUA_WORKSPACE_CATALOG").as_deref() {
         Ok("built-in") | Err(std::env::VarError::NotPresent) => {}
@@ -444,32 +443,9 @@ async fn create(
     Extension(actor): Extension<Actor>,
     Json(input): Json<CreateWorkspaceRequest>,
 ) -> Response {
-    create_workspace(state, actor, input).await
-}
-
-async fn create_workspace(
-    state: Workspaces,
-    actor: Actor,
-    input: CreateWorkspaceRequest,
-) -> Response {
-    if matches!(actor, Actor::ApiToken { .. } | Actor::ConnectedApp { .. })
-        || !state.catalog.can_create(&actor)
-    {
-        return participant_error(
-            StatusCode::FORBIDDEN,
-            "Your account cannot create a workspace",
-        );
-    }
-    let name = input.name.trim().to_owned();
-    if !(1..=80).contains(&name.chars().count()) {
-        return participant_error(
-            StatusCode::BAD_REQUEST,
-            "Enter a workspace name of 1 to 80 characters",
-        );
-    }
     state
         .catalog
-        .create_workspace_as(&actor, &name)
+        .create_workspace_as(&actor, &input.name)
         .await
         .map(|workspace| {
             (
@@ -553,11 +529,6 @@ async fn assign(
     Path(workspace): Path<Uuid>,
     Json(input): Json<AssignWorkspaceControlGroupRequest>,
 ) -> Response {
-    if matches!(actor, Actor::ApiToken { .. } | Actor::ConnectedApp { .. })
-        || !state.catalog.can_assign(&actor)
-    {
-        return assignment_forbidden().into_response();
-    }
     let controllers = state.directory.workspace_topology();
     state
         .catalog

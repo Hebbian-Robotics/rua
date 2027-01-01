@@ -80,15 +80,9 @@ impl RecordingArchiveStorage {
         observer: Option<Arc<dyn ArchiveObserver>>,
     ) -> RecordingArchiveFactory {
         Arc::new(move |storage_id| {
-            let mut archive = self
+            Ok(self
                 .groups
-                .clone()
-                .join(storage_id)?
-                .open(self.store.clone());
-            if let Some(observer) = &observer {
-                archive = archive.with_observer(observer.clone());
-            }
-            Ok(archive)
+                .open_group(storage_id, self.store.clone(), observer.clone())?)
         })
     }
 }
@@ -103,18 +97,20 @@ mod tests {
     use super::RecordingArchiveStorage;
 
     #[derive(Debug, Default)]
-    struct Receipt(OnceLock<String>);
+    struct Receipt(OnceLock<(String, String)>);
 
     #[async_trait::async_trait]
     impl ArchiveObserver for Receipt {
         async fn stored(&self, receipt: ArchiveReceipt<'_>) -> std::io::Result<()> {
-            self.0.set(receipt.key.to_owned()).unwrap();
+            self.0
+                .set((receipt.storage_id.to_owned(), receipt.key.to_owned()))
+                .unwrap();
             Ok(())
         }
     }
 
     #[tokio::test]
-    async fn observer_receives_the_namespaced_group_recording_key() -> anyhow::Result<()> {
+    async fn observer_receives_the_storage_id_and_namespaced_recording_key() -> anyhow::Result<()> {
         let storage = RecordingArchiveStorage::new(
             Arc::new(InMemory::new()),
             "recordings".to_owned(),
@@ -127,9 +123,11 @@ mod tests {
         let recording = tempfile::NamedTempFile::new()?;
         mcap::Writer::new(recording.as_file())?.finish()?;
         open("left")?.upload("take", recording.path()).await?;
+        let (storage_id, key) = receipt.0.get().unwrap();
+        assert_eq!(storage_id, "left");
         assert_eq!(
-            receipt.0.get().map(String::as_str),
-            Some("staging/site/groups/left/recordings/take/recording.mcap")
+            key,
+            "staging/site/groups/left/recordings/take/recording.mcap"
         );
         assert!(open("right")?.recordings().await?.is_empty());
         Ok(())

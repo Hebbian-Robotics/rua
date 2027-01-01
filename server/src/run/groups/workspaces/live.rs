@@ -138,9 +138,9 @@ impl SessionKind {
 }
 
 fn session_caller(state: &Workspaces, actor: &Actor, workspace_id: String) -> SessionCaller {
-    let account = actor.principal().map(|(issuer, subject)| ClientAccount {
-        issuer: issuer.to_owned(),
-        subject: subject.to_owned(),
+    let account = actor.principal().map(|principal| ClientAccount {
+        issuer: principal.issuer.to_owned(),
+        subject: principal.subject.to_owned(),
     });
     SessionCaller {
         workspace_id,

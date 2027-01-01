@@ -24,7 +24,8 @@ use self::provisioner::{ControlGroupDefinitionSource, Provisioner};
 use self::store::Store;
 use super::{WorkDirectory, apply_camera_overrides, clear_simulator_control_groups};
 use crate::commands::ServeArguments;
-use crate::enrollment::{EnrollmentDatabase, EnrollmentPool, EnrollmentSlot};
+use crate::database::InventoryAuthority;
+use crate::enrollment::{EnrollmentPool, EnrollmentSlot};
 use crate::run::{Admission, ControllerSource, run_supervised};
 
 // INVARIANT: server.json holds only this server's own software settings.
@@ -219,29 +220,6 @@ pub(crate) fn check_setup(
     Ok(())
 }
 
-// INVARIANT: Allocate the controller and its membership in one database.
-fn enrollment_store(
-    store: Option<&Store>,
-    extensions: &crate::ServerExtensions,
-    slots: &mut [EnrollmentSlot],
-    default_media_address: std::net::SocketAddr,
-) -> anyhow::Result<EnrollmentDatabase> {
-    let inventory = store.context("Robot enrollment requires a controller inventory")?;
-    let managed = inventory.database.inventory_policy().is_some();
-    ensure!(
-        managed == extensions.workspace_storage.is_some(),
-        "Robot enrollment requires matching inventory and workspace catalog"
-    );
-    if managed {
-        // WHY: The authority checks effective media ports across all
-        // controllers. Built-in records retain their optional override.
-        for slot in slots {
-            slot.media_address.get_or_insert(default_media_address);
-        }
-    }
-    Ok(inventory.database.clone().into())
-}
-
 pub(crate) fn serve(
     mut arguments: ServeArguments,
     web: &WebSettings,
@@ -253,7 +231,7 @@ pub(crate) fn serve(
     if token.is_none() {
         source.require_unmanaged()?;
     }
-    let database = source.workspace_database();
+    let database = source.workspace_database()?;
     // WHY: A fresh default instance still supports device discovery. Selecting a database
     // explicitly starts an empty fleet until the operator provisions the first controller.
     let explicit_device = arguments.selection.is_explicit();
@@ -287,14 +265,16 @@ pub(crate) fn serve(
             "Robot enrollment requires RUA_MANAGEMENT_TOKEN"
         );
         controller_credential("enrollment")?;
-        let inventory = enrollment_store(
-            store.as_ref(),
-            &extensions,
-            &mut slots,
-            arguments.media_address,
-        )?;
+        let inventory = store
+            .as_ref()
+            .context("Robot enrollment requires a controller inventory")?;
+        if let InventoryAuthority::Provisioned(_) = inventory.database.inventory_authority()? {
+            for slot in &mut slots {
+                slot.media_address.get_or_insert(arguments.media_address);
+            }
+        }
         provisioner.enrollment = Some(Arc::new(EnrollmentPool::new(
-            inventory,
+            inventory.database.clone().into(),
             slots,
             &files_directory,
             provisioner.profile_directory(),
