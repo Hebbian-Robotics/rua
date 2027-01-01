@@ -180,14 +180,14 @@ fn read_settings(arguments: &ServeArguments) -> anyhow::Result<(ServerConfigurat
 pub(crate) fn check_setup(
     mut arguments: ServeArguments,
     mut web: WebSettings,
-    extensions: &crate::ServerExtensions,
+    storage: Option<crate::WorkspaceStorage>,
 ) -> anyhow::Result<()> {
     let (settings, files_directory) = read_settings(&arguments)?;
     ensure!(
         !arguments.selection.is_explicit(),
         "A setup check uses controller records and cannot select a device"
     );
-    let store = Store::open(extensions)?;
+    let store = Store::open(storage)?;
     let scratch = tempfile::tempdir()?;
     web.recordings_directory = scratch.path().join("recordings");
     arguments.trace_directory = Some(scratch.path().join("traces"));
@@ -223,11 +223,11 @@ pub(crate) fn check_setup(
 pub(crate) fn serve(
     mut arguments: ServeArguments,
     web: &WebSettings,
-    extensions: crate::ServerExtensions,
+    extensions: crate::entrypoint::ServeExtensions,
 ) -> anyhow::Result<()> {
     let (settings, files_directory) = read_settings(&arguments)?;
     let token = std::env::var_os("RUA_MANAGEMENT_TOKEN");
-    let source = Store::open(&extensions)?;
+    let source = Store::open(extensions.workspace.storage)?;
     if token.is_none() {
         source.require_unmanaged()?;
     }

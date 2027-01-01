@@ -163,10 +163,6 @@ pub(super) fn configured_catalog(
             PostgresDatabase::Catalog(catalog),
         )));
     }
-    match std::env::var("RUA_WORKSPACE_CATALOG").as_deref() {
-        Ok("built-in") | Err(std::env::VarError::NotPresent) => {}
-        _ => anyhow::bail!("This server launcher only supports the built-in workspace catalog"),
-    }
     match database {
         Some(database) => Ok(database),
         None => WorkspaceDatabase::configured(),

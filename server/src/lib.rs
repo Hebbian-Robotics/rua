@@ -39,8 +39,12 @@ mod tools;
 pub mod web;
 pub mod web_types;
 
+#[cfg(target_os = "linux")]
+pub use mimalloc::MiMalloc as ServerAllocator;
+
 mod entrypoint;
 pub mod workspace_catalog;
 pub use entrypoint::{
-    RecordingArchiveFactory, ServerExtensions, WorkspaceStorage, run_controller_cli, run_server_cli,
+    RecordingArchiveFactory, RecordingArchiveSelector, ServerExtensions, WorkspaceExtensions,
+    WorkspaceSelector, WorkspaceStorage, run_controller_cli, run_server_cli,
 };

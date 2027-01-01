@@ -9,12 +9,10 @@ import type {
   ResponseInputContent,
   ResponseInputItem,
 } from "openai/resources/responses/responses";
-import { ProviderResponseError } from "./errors.js";
 import {
   type ConversationSettings,
   type ModelConversation,
-  type ModelRefusal,
-  type ModelTurn,
+  type ModelResponse,
   type Observation,
   observationImages,
   parsedJsonArguments,
@@ -37,7 +35,7 @@ export function openaiUsage(response: Response): TokenUsage | null {
   };
 }
 
-export function openaiTurn(response: Response): ModelTurn | ModelRefusal {
+export function openaiTurn(response: Response): ModelResponse {
   const usage = openaiUsage(response);
   if (
     response.status === "failed" ||
@@ -45,10 +43,11 @@ export function openaiTurn(response: Response): ModelTurn | ModelRefusal {
     response.status === "cancelled"
   ) {
     const detail = response.incomplete_details ?? response.error;
-    throw new ProviderResponseError(
-      `OpenAI response ${response.status}: ${JSON.stringify(detail)}`,
+    return {
+      kind: "failed",
+      message: `OpenAI response ${response.status}: ${JSON.stringify(detail)}`,
       usage,
-    );
+    };
   }
   const toolCalls = response.output.flatMap((item) =>
     item.type === "function_call"
@@ -120,7 +119,7 @@ export class OpenAIConversation implements ModelConversation {
     this.pendingInput = [observationMessage(settings.firstObservation)];
   }
 
-  async nextTurn(signal?: AbortSignal): Promise<ModelTurn | ModelRefusal> {
+  async nextTurn(signal?: AbortSignal): Promise<ModelResponse> {
     const { inferenceMode, reasoningEffort } = this.settings;
     const request: ResponseCreateParamsNonStreaming = {
       model: this.settings.model,
@@ -169,6 +168,7 @@ export class OpenAIConversation implements ModelConversation {
     }
     signal?.throwIfAborted();
     const turn = openaiTurn(response);
+    if (turn.kind === "failed") return turn;
     this.previousResponseId = response.id;
     this.pendingInput = [];
     return {
