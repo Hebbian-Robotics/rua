@@ -74,7 +74,7 @@ pub(super) fn start(
         &arguments.http,
         capabilities,
         Some(manager.clone()),
-        manager.store.workspace_database(),
+        manager.store.workspace_database()?,
         extensions,
     );
     drop(manager);

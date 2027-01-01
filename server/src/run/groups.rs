@@ -1155,6 +1155,12 @@ pub(super) fn mount(
         workspaces::Access::from_environment(address, workspace_identity, allow_unauthenticated)?;
     let enrollment = management.and_then(|store| store.enrollment());
     let catalog = workspaces::configured_catalog(&access, workspace_catalog, database)?;
+    if let Some(pool) = &enrollment {
+        anyhow::ensure!(
+            pool.store.database.supports_enrollment_with(&catalog),
+            "Robot enrollment requires matching inventory and workspace catalog"
+        );
+    }
     let camera_journal = match &access {
         workspaces::Access::SharedIdentity(_) => {
             recover_shared_camera_journal(runtime, capabilities, &catalog)?

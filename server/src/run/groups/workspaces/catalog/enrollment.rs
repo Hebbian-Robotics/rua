@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use hebbian_contracts::{Identifier, RobotEnrollmentRequest, WorkspaceRole};
 use uuid::Uuid;
 
@@ -6,10 +6,11 @@ use super::{Actor, administrator, visible_workspaces};
 use crate::controller_pairing::{
     enrollment_cutoff, issue_enrollment_code, pending_enrollment_code,
 };
-use crate::database::{Connection, params};
+use crate::database::{Connection, InventoryAuthority, params};
 use crate::enrollment::{
     Allocation, EnrollmentDatabase, EnrollmentDenial, EnrollmentSlot, Reservation,
 };
+use crate::inventory::EnrollmentAccess;
 
 impl EnrollmentDatabase {
     fn transaction<T>(
@@ -18,9 +19,15 @@ impl EnrollmentDatabase {
         operation: impl FnOnce(&Connection<'_>) -> Result<T>,
     ) -> Result<T> {
         self.database.write(|connection| {
-            if let Some(policy) = self.database.inventory_policy() {
+            if let InventoryAuthority::Provisioned(policy) = self.database.inventory_authority()? {
+                let access = match actor {
+                    Some(actor) => EnrollmentAccess::Reserve(
+                        actor.principal().context("Missing enrollment principal")?,
+                    ),
+                    None => EnrollmentAccess::Redeem,
+                };
                 connection.with_postgres(async |transaction| {
-                    policy.authorize_enrollment(transaction, actor).await
+                    policy.authorize_enrollment(transaction, access).await
                 })?;
             }
             operation(connection)

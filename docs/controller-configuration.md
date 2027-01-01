@@ -247,13 +247,13 @@ The server opens the transaction. Use the supplied connection for each check
 and write so permissions and assignments stay valid through commit.
 
 - In `begin`, scope the transaction to the deployment.
-- In `authorize_enrollment`, check who may reserve a controller. Only
-  pairing code redemption runs without an account or local operator.
+- In `authorize_enrollment`, distinguish account reservations from
+  pairing code redemption.
 - In `lock_robot`, lock the controller assignment while the server records
   the robot's composition.
-- In `approve`, verify the operator, target, requested change and expected
-  revision. Consume the proof exactly once, even for an unchanged controller
-  assignment. Return the resulting revision as JSON.
+- In `approve_group`, `approve_camera` and `approve_controller`, verify the
+  operator, target, change and expected revision. Consume the proof exactly
+  once, even for an unchanged assignment. Return the resulting typed revision.
 
 An authenticated gateway can supply the proof for each apply or verify
 request. For direct requests, set `RUA_CONFIGURATION_OPERATOR_PROOF` for

@@ -64,10 +64,10 @@ The server owns the transactions for membership changes, assignments,
 aliases, API tokens and viewer recovery. A service using PostgreSQL can
 customize access through these policies.
 
-- [`WorkspacePolicy`](../server/src/workspace_catalog.rs) scopes catalog
-  transactions, identifies the caller and determines which robots and
-  control groups they can access. The policy checks current permissions
-  for each route and enforces access on writes.
+- [`WorkspacePolicy`](../server/src/workspace_catalog.rs) scopes transactions,
+  identifies the caller and checks session access. With catalog authority,
+  `CatalogInventory` supplies visible control groups, robots and live routes.
+  The database enforces write permissions within each transaction.
 - [`InventoryPolicy`](controller-configuration.md#connect-your-inventory-and-workspace-catalog)
   authorizes enrollment, locks hardware assignments and approves configuration
   changes in the server's transaction.

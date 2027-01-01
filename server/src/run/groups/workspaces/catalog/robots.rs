@@ -1,10 +1,18 @@
 use crate::database::{Connection, params};
-use anyhow::Result;
+use crate::workspace_catalog::{Principal, WorkspaceAuthority};
+use anyhow::{Context, Result};
 use hebbian_contracts::ControllerDescriptor;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
 use super::super::{Actor, CatalogControlGroup, CatalogView, DEFAULT_WORKSPACE, RobotIdentity};
+
+impl Connection<'_> {
+    fn discovery_authority(&self) -> Result<&WorkspaceAuthority> {
+        self.workspace_authority()
+            .context("Robot discovery requires a workspace catalog")
+    }
+}
 
 fn known_robots(database: &Connection) -> Result<BTreeMap<String, String>> {
     let rows = database.query_all(
@@ -29,7 +37,11 @@ pub(super) fn identities_changed(
 ) -> Result<bool> {
     // INVARIANT: An inventory authority publishes its own current robot IDs.
     // Missing rows can mean revocation, so never replace them on discovery.
-    if controllers.is_empty() || database.has_authority() {
+    if matches!(
+        database.discovery_authority()?,
+        WorkspaceAuthority::Catalog(_)
+    ) || controllers.is_empty()
+    {
         return Ok(false);
     }
     let known = known_robots(database)?;
@@ -94,11 +106,11 @@ pub(super) fn read_assignments(
     if controllers.is_empty() {
         return Ok(Vec::new());
     }
-    if let Some(policy) = database.workspace_policy() {
+    if let WorkspaceAuthority::Catalog(inventory) = database.discovery_authority()? {
         // INVARIANT: Only explicit bindings to a currently served role can
         // expose a control group from the inventory.
-        let bindings =
-            database.with_postgres(async |transaction| policy.control_groups(transaction).await)?;
+        let bindings = database
+            .with_postgres(async |transaction| inventory.control_groups(transaction).await)?;
         let mut by_role = bindings
             .into_iter()
             .map(|binding| {
@@ -193,16 +205,18 @@ pub(super) fn read_identities(
     controllers: &[ControllerDescriptor],
     view: &CatalogView,
 ) -> Result<Vec<RobotIdentity>> {
-    let mut robots = match database.workspace_policy() {
-        Some(policy) => {
-            database.with_postgres(async |transaction| policy.robots(transaction).await)?
+    let mut robots = match database.discovery_authority()? {
+        WorkspaceAuthority::Catalog(inventory) => {
+            database.with_postgres(async |transaction| inventory.robots(transaction).await)?
         }
-        None => controller_identities(database, controllers, view)?,
+        WorkspaceAuthority::InstanceOperators => {
+            controller_identities(database, controllers, view)?
+        }
     };
     if robots.is_empty() {
         return Ok(robots);
     }
-    let (issuer, subject) = actor.principal().unwrap_or_default();
+    let Principal { issuer, subject } = actor.alias_owner();
     let aliases = database.query_all(
         "SELECT workspace_id, robot_id, alias FROM robot_aliases WHERE issuer = $1 AND subject = $2",
         params![issuer, subject],

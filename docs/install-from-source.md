@@ -319,8 +319,10 @@ the verified identity.
 The built-in catalog uses the [server database](#choose-the-server-database).
 For deployment-specific rules, supply `WorkspaceStorage` in the `storage` field.
 Its `catalog` factory returns
-[`PostgresCatalog`](../server/src/workspace_catalog.rs) with a connection pool
-and a `WorkspacePolicy` that sets up transactions and authorizes access.
+[`PostgresCatalog`](../server/src/workspace_catalog.rs) with a connection pool,
+transaction policy and workspace authority. Choose `InstanceOperators` for
+server-managed assignments to served control groups. Choose `Catalog` when
+the database enforces permissions and supplies inventory, including offline arms.
 RUA manages membership, account tokens and viewer grants.
 Return `Ok(None)` from `inventory` to use the server database for hardware
 records, or [connect your inventory](controller-configuration.md#connect-your-inventory-and-workspace-catalog).

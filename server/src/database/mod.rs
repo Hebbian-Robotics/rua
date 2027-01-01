@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::inventory::PostgresInventory;
+use crate::workspace_catalog::{PostgresCatalog, WorkspaceAuthority, WorkspacePolicy};
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{OpenFlags, TransactionBehavior};
 use sqlx_core::transaction::Transaction;
@@ -28,14 +30,33 @@ pub(crate) enum Database {
     Postgres(Arc<PostgresDatabase>),
 }
 
-pub(crate) struct PostgresDatabase {
-    pub(crate) pool: sqlx_postgres::PgPool,
-    scope: Option<PostgresScope>,
+pub(crate) enum InventoryAuthority<'a> {
+    Server,
+    Provisioned(&'a dyn crate::inventory::InventoryPolicy),
 }
 
-pub(crate) enum PostgresScope {
-    Inventory(Arc<dyn crate::inventory::InventoryPolicy>),
-    Catalog(Arc<dyn crate::workspace_catalog::WorkspacePolicy>),
+pub(crate) enum PostgresDatabase {
+    Server(sqlx_postgres::PgPool),
+    Inventory(PostgresInventory),
+    Catalog(PostgresCatalog),
+}
+
+impl PostgresDatabase {
+    pub(crate) fn pool(&self) -> &sqlx_postgres::PgPool {
+        match self {
+            Self::Server(pool) => pool,
+            Self::Inventory(inventory) => &inventory.pool,
+            Self::Catalog(catalog) => &catalog.pool,
+        }
+    }
+}
+
+fn workspace_authority(database: Option<&PostgresDatabase>) -> Option<&WorkspaceAuthority> {
+    match database {
+        None | Some(PostgresDatabase::Server(_)) => Some(&WorkspaceAuthority::InstanceOperators),
+        Some(PostgresDatabase::Catalog(catalog)) => Some(&catalog.authority),
+        Some(PostgresDatabase::Inventory(_)) => None,
+    }
 }
 
 // WHY: The drivers both roll back a dropped transaction. Callers never need
@@ -44,7 +65,7 @@ pub(crate) enum Connection<'database> {
     Sqlite(rusqlite::Transaction<'database>),
     Postgres(
         RefCell<Transaction<'static, Postgres>>,
-        Option<&'database PostgresScope>,
+        &'database PostgresDatabase,
     ),
 }
 
@@ -75,16 +96,20 @@ fn sqlite_connection(path: &Path) -> Result<rusqlite::Connection> {
 }
 
 impl Connection<'_> {
-    pub(crate) fn has_authority(&self) -> bool {
-        matches!(self, Self::Postgres(_, Some(_)))
+    pub(crate) fn workspace_authority(&self) -> Option<&WorkspaceAuthority> {
+        workspace_authority(match self {
+            Self::Sqlite(_) => None,
+            Self::Postgres(_, database) => Some(database),
+        })
     }
 
-    pub(crate) fn workspace_policy(
-        &self,
-    ) -> Option<&dyn crate::workspace_catalog::WorkspacePolicy> {
+    pub(crate) fn catalog(&self) -> Option<&PostgresCatalog> {
         match self {
-            Self::Postgres(_, Some(PostgresScope::Catalog(policy))) => Some(policy.as_ref()),
-            Self::Sqlite(_) | Self::Postgres(..) => None,
+            Self::Postgres(_, PostgresDatabase::Catalog(catalog)) => Some(catalog),
+            Self::Sqlite(_)
+            | Self::Postgres(_, PostgresDatabase::Server(_) | PostgresDatabase::Inventory(_)) => {
+                None
+            }
         }
     }
 
@@ -93,7 +118,11 @@ impl Connection<'_> {
         &self,
         operation: impl AsyncFnOnce(&mut sqlx_postgres::PgConnection) -> Result<T>,
     ) -> Result<T> {
-        let Self::Postgres(transaction, Some(_)) = self else {
+        let Self::Postgres(
+            transaction,
+            PostgresDatabase::Catalog(_) | PostgresDatabase::Inventory(_),
+        ) = self
+        else {
             bail!("A PostgreSQL authority requires a scoped transaction");
         };
         let mut transaction = transaction.try_borrow_mut()?;
@@ -102,33 +131,51 @@ impl Connection<'_> {
 }
 
 impl Database {
-    pub(crate) fn scoped_postgres(pool: sqlx_postgres::PgPool, scope: PostgresScope) -> Self {
-        Self::Postgres(Arc::new(PostgresDatabase {
-            pool,
-            scope: Some(scope),
-        }))
-    }
-
-    fn scope(&self) -> Option<&PostgresScope> {
+    fn postgres_database(&self) -> Option<&PostgresDatabase> {
         match self {
-            Self::Postgres(database) => database.scope.as_ref(),
+            Self::Postgres(database) => Some(database),
             Self::Sqlite(_) => None,
         }
     }
 
-    pub(crate) fn inventory_policy(&self) -> Option<&dyn crate::inventory::InventoryPolicy> {
-        match self.scope()? {
-            PostgresScope::Inventory(policy) => Some(policy.as_ref()),
-            PostgresScope::Catalog(_) => None,
+    pub(crate) fn inventory_authority(&self) -> Result<InventoryAuthority<'_>> {
+        match self.postgres_database() {
+            None | Some(PostgresDatabase::Server(_)) => Ok(InventoryAuthority::Server),
+            Some(PostgresDatabase::Inventory(inventory)) => {
+                Ok(InventoryAuthority::Provisioned(inventory.policy.as_ref()))
+            }
+            Some(PostgresDatabase::Catalog(_)) => {
+                bail!("A workspace catalog cannot provision controllers")
+            }
         }
     }
 
-    pub(crate) fn workspace_policy(
-        &self,
-    ) -> Option<&dyn crate::workspace_catalog::WorkspacePolicy> {
-        match self.scope()? {
-            PostgresScope::Catalog(policy) => Some(policy.as_ref()),
-            PostgresScope::Inventory(_) => None,
+    pub(crate) fn supports_enrollment_with(&self, catalog: &Self) -> bool {
+        match (self, catalog) {
+            (Self::Sqlite(inventory), Self::Sqlite(workspaces)) => inventory == workspaces,
+            (Self::Postgres(inventory), Self::Postgres(workspaces)) => {
+                match (inventory.as_ref(), workspaces.as_ref()) {
+                    (PostgresDatabase::Server(_), PostgresDatabase::Server(_)) => {
+                        Arc::ptr_eq(inventory, workspaces)
+                    }
+                    (PostgresDatabase::Inventory(_), PostgresDatabase::Catalog(catalog)) => {
+                        matches!(catalog.authority, WorkspaceAuthority::Catalog(_))
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn workspace_authority(&self) -> Option<&WorkspaceAuthority> {
+        workspace_authority(self.postgres_database())
+    }
+
+    pub(crate) fn workspace_policy(&self) -> Option<&dyn WorkspacePolicy> {
+        match self.postgres_database()? {
+            PostgresDatabase::Catalog(catalog) => Some(catalog.policy.as_ref()),
+            PostgresDatabase::Inventory(_) | PostgresDatabase::Server(_) => None,
         }
     }
 
@@ -230,9 +277,8 @@ impl Database {
                 Connection::Sqlite(sqlite.transaction_with_behavior(behavior)?)
             }
             Self::Postgres(database) => {
-                let scope = database.scope.as_ref();
-                let transaction = postgres::begin(&database.pool, write, scope)?;
-                Connection::Postgres(RefCell::new(transaction), scope)
+                let transaction = postgres::begin(database, write)?;
+                Connection::Postgres(RefCell::new(transaction), database)
             }
         };
         let result = operation(&connection)?;
