@@ -1,27 +1,53 @@
-use anyhow::Result;
-use axum::Json;
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
-use hebbian_contracts::{ControllerDescriptor, RobotAlias};
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use crate::database::{Connection, params};
+use crate::workspace_catalog::{Principal, WorkspaceAuthority};
+use anyhow::{Context, Result};
+use hebbian_contracts::ControllerDescriptor;
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
-use super::super::{Actor, CatalogView, RobotIdentity, participant_error, use_database};
-use super::{Backend, Catalog};
+use super::super::{Actor, CatalogControlGroup, CatalogView, DEFAULT_WORKSPACE, RobotIdentity};
 
-fn principal(actor: &Actor) -> (&str, &str) {
-    match actor {
-        Actor::Account {
-            issuer, subject, ..
-        }
-        | Actor::ApiToken {
-            issuer, subject, ..
-        }
-        | Actor::ConnectedApp {
-            issuer, subject, ..
-        } => (issuer, subject),
-        Actor::Local => ("", ""),
+impl Connection<'_> {
+    fn discovery_authority(&self) -> Result<&WorkspaceAuthority> {
+        self.workspace_authority()
+            .context("Robot discovery requires a workspace catalog")
     }
+}
+
+fn known_robots(database: &Connection) -> Result<BTreeMap<String, String>> {
+    let rows = database.query_all(
+        "SELECT controller_id, id FROM workspace_robots",
+        params![],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    Ok(rows.into_iter().collect())
+}
+
+fn identity_changed(controller: &ControllerDescriptor, known: Option<&str>) -> bool {
+    match (known, controller.robot_id.as_deref()) {
+        (Some(previous), Some(current)) => previous != current,
+        (Some(_), None) => false,
+        (None, _) => true,
+    }
+}
+
+pub(super) fn identities_changed(
+    database: &Connection,
+    controllers: &[ControllerDescriptor],
+) -> Result<bool> {
+    // INVARIANT: An inventory authority publishes its own current robot IDs.
+    // Missing rows can mean revocation, so never replace them on discovery.
+    if matches!(
+        database.discovery_authority()?,
+        WorkspaceAuthority::Catalog(_)
+    ) || controllers.is_empty()
+    {
+        return Ok(false);
+    }
+    let known = known_robots(database)?;
+    Ok(controllers.iter().any(|controller| {
+        identity_changed(controller, known.get(&controller.id).map(String::as_str))
+    }))
 }
 
 // INVARIANT: Every controller has one current robot ID. Without recorded robots
@@ -33,55 +59,144 @@ pub(super) fn ensure_identities(
     database: &Connection,
     controllers: &[ControllerDescriptor],
 ) -> Result<()> {
-    let mut changes = Vec::new();
-    for controller in controllers {
-        let known = database
-            .query_row(
-                "SELECT id FROM workspace_robots WHERE controller_id = ?1",
-                [&controller.id],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?;
-        match (&known, &controller.robot_id) {
-            (Some(known), Some(current)) if known == current => {}
-            (Some(_), None) => {}
-            _ => changes.push((controller, known)),
-        }
-    }
-    if changes.is_empty() {
-        return Ok(());
-    }
-    let transaction = Transaction::new_unchecked(database, TransactionBehavior::Immediate)?;
+    // WHY: Another writer may have minted an ID since the initial read.
+    let known = known_robots(database)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
         .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
         .unwrap_or_default();
-    for (controller, previous) in changes {
+    for controller in controllers {
+        let previous = known.get(&controller.id).map(String::as_str);
+        if !identity_changed(controller, previous) {
+            continue;
+        }
         let current = controller
             .robot_id
             .clone()
             .unwrap_or_else(|| Uuid::new_v4().to_string());
         if let Some(previous) = previous {
-            transaction.execute(
-                "INSERT OR IGNORE INTO retired_robots (id, controller_id, retired_unix_millis)
-                 VALUES (?1, ?2, ?3)",
+            database.execute(
+                "INSERT INTO retired_robots (id, controller_id, retired_unix_millis)
+                 VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING",
                 params![previous, controller.id, now],
             )?;
-            transaction.execute("DELETE FROM robot_aliases WHERE robot_id = ?1", [&previous])?;
-            transaction.execute(
-                "UPDATE workspace_robots SET id = ?1 WHERE controller_id = ?2",
+            database.execute(
+                "DELETE FROM robot_aliases WHERE robot_id = $1",
+                params![previous],
+            )?;
+            database.execute(
+                "UPDATE workspace_robots SET id = $1 WHERE controller_id = $2",
                 params![current, controller.id],
             )?;
         } else {
-            transaction.execute(
-                "INSERT OR IGNORE INTO workspace_robots (id, controller_id) VALUES (?1, ?2)",
+            database.execute(
+                "INSERT INTO workspace_robots (id, controller_id) VALUES ($1, $2)",
                 params![current, controller.id],
             )?;
         }
     }
-    transaction.commit()?;
     Ok(())
+}
+
+pub(super) fn read_assignments(
+    database: &Connection,
+    controllers: &[ControllerDescriptor],
+) -> Result<Vec<CatalogControlGroup>> {
+    if controllers.is_empty() {
+        return Ok(Vec::new());
+    }
+    if let WorkspaceAuthority::Catalog(inventory) = database.discovery_authority()? {
+        // INVARIANT: Only explicit bindings to a currently served role can
+        // expose a control group from the inventory.
+        let bindings = database
+            .with_postgres(async |transaction| inventory.control_groups(transaction).await)?;
+        let mut by_role = bindings
+            .into_iter()
+            .map(|binding| {
+                (
+                    (
+                        binding.controller_id.clone(),
+                        binding.server_control_group.clone(),
+                    ),
+                    binding,
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let mut assignments = Vec::new();
+        for controller in controllers {
+            for role in &controller.control_group_ids {
+                if let Some(binding) = by_role.remove(&(controller.id.clone(), role.clone())) {
+                    assignments.push(binding);
+                }
+            }
+        }
+        return Ok(assignments);
+    }
+    let workspaces = database
+        .query_all(
+            "SELECT arm_id, workspace_id FROM arm_assignments",
+            params![],
+            |row| Ok((row.get::<String>(0)?, row.get::<String>(1)?)),
+        )?
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    let mut assignments = Vec::new();
+    for controller in controllers {
+        for role in &controller.control_group_ids {
+            assignments.push(CatalogControlGroup {
+                id: role.clone(),
+                name: role.clone(),
+                workspace_id: workspaces
+                    .get(role)
+                    .cloned()
+                    .unwrap_or_else(|| DEFAULT_WORKSPACE.to_string()),
+                controller_id: controller.id.clone(),
+                server_control_group: role.clone(),
+            });
+        }
+    }
+    Ok(assignments)
+}
+
+fn controller_identities(
+    database: &Connection,
+    controllers: &[ControllerDescriptor],
+    view: &CatalogView,
+) -> Result<Vec<RobotIdentity>> {
+    let rows = database.query_all(
+        "SELECT r.id, r.controller_id, e.workspace_id, e.name FROM workspace_robots r
+         LEFT JOIN robot_enrollments e ON r.controller_id = e.controller_id",
+        params![],
+        |row| {
+            Ok((
+                row.get::<String>(0)?,
+                row.get::<String>(1)?,
+                row.get::<Option<String>>(2)?,
+                row.get::<Option<String>>(3)?,
+            ))
+        },
+    )?;
+    let mut identities = Vec::new();
+    for (id, controller_id, label_workspace, location_name) in rows {
+        // INVARIANT: An enrollment records the original workspace. A move must
+        // neither grant that team access nor disclose its location label.
+        let Some(workspace) = controllers
+            .iter()
+            .find(|controller| controller.id == controller_id)
+            .and_then(|controller| view.controller_workspace(controller))
+        else {
+            continue;
+        };
+        identities.push(RobotIdentity {
+            alias: None,
+            location_name: location_name.filter(|_| label_workspace.as_deref() == Some(workspace)),
+            workspace_id: workspace.to_owned(),
+            controller_id,
+            id,
+        });
+    }
+    Ok(identities)
 }
 
 pub(super) fn read_identities(
@@ -90,85 +205,27 @@ pub(super) fn read_identities(
     controllers: &[ControllerDescriptor],
     view: &CatalogView,
 ) -> Result<Vec<RobotIdentity>> {
-    let (issuer, subject) = principal(actor);
-    let mut identities = Vec::new();
-    for controller in controllers {
-        let Some(workspace) = view.controller_workspace(controller) else {
-            continue;
-        };
-        let Some(id) = database
-            .query_row(
-                "SELECT id FROM workspace_robots WHERE controller_id = ?1",
-                [&controller.id],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?
-        else {
-            continue;
-        };
-        let alias = database
-            .query_row(
-                "SELECT alias FROM robot_aliases
-             WHERE workspace_id = ?1 AND robot_id = ?2 AND issuer = ?3 AND subject = ?4",
-                params![workspace, id, issuer, subject],
-                |row| row.get(0),
-            )
-            .optional()?;
-        identities.push(RobotIdentity {
-            id,
-            controller_id: controller.id.clone(),
-            workspace_id: workspace.to_owned(),
-            alias,
-            location_name: None,
-        });
+    let mut robots = match database.discovery_authority()? {
+        WorkspaceAuthority::Catalog(inventory) => {
+            database.with_postgres(async |transaction| inventory.robots(transaction).await)?
+        }
+        WorkspaceAuthority::InstanceOperators => {
+            controller_identities(database, controllers, view)?
+        }
+    };
+    if robots.is_empty() {
+        return Ok(robots);
     }
-    Ok(identities)
-}
-
-impl Catalog {
-    pub(in super::super) async fn set_alias(
-        &self,
-        actor: Actor,
-        controllers: Vec<ControllerDescriptor>,
-        workspace: Uuid,
-        robot_id: Uuid,
-        alias: String,
-    ) -> Response {
-        let database = match &self.0 {
-            Backend::External(catalog) => {
-                return catalog.set_alias(&actor, workspace, robot_id, alias).await;
-            }
-            Backend::BuiltIn(database) => database.clone(),
-        };
-        use_database(database, move |database| {
-            let transaction = Transaction::new_unchecked(database, TransactionBehavior::Immediate)?;
-            let workspace = workspace.to_string();
-            let robot_id = robot_id.to_string();
-            let view = super::local_view(&transaction, &actor, &controllers)?;
-            if !view
-                .robots
-                .iter()
-                .any(|robot| robot.id == robot_id && robot.workspace_id == workspace)
-            {
-                return Ok(participant_error(StatusCode::NOT_FOUND, "Robot unavailable"));
-            }
-            let (issuer, subject) = principal(&actor);
-            let conflict: bool = transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM robot_aliases WHERE workspace_id = ?1 AND issuer = ?2
-                 AND subject = ?3 AND alias = ?4 AND robot_id <> ?5)",
-                params![workspace, issuer, subject, alias, robot_id], |row| row.get(0),
-            )?;
-            if conflict {
-                return Ok(participant_error(StatusCode::CONFLICT, "Choose a different robot alias"));
-            }
-            transaction.execute(
-                "INSERT INTO robot_aliases (workspace_id, robot_id, issuer, subject, alias)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT (workspace_id, robot_id, issuer, subject) DO UPDATE SET alias = excluded.alias",
-                params![workspace, robot_id, issuer, subject, alias],
-            )?;
-            transaction.commit()?;
-            Ok(Json(RobotAlias { robot_id, alias }).into_response())
-        }).await
+    let Principal { issuer, subject } = actor.alias_owner();
+    let aliases = database.query_all(
+        "SELECT workspace_id, robot_id, alias FROM robot_aliases WHERE issuer = $1 AND subject = $2",
+        params![issuer, subject],
+        |row| Ok(((row.get::<String>(0)?, row.get::<String>(1)?), row.get::<String>(2)?)),
+    )?.into_iter().collect::<BTreeMap<_, _>>();
+    for robot in &mut robots {
+        robot.alias = aliases
+            .get(&(robot.workspace_id.clone(), robot.id.clone()))
+            .cloned();
     }
+    Ok(robots)
 }

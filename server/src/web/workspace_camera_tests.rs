@@ -12,12 +12,26 @@ struct RemoveParticipantRequest {
     revoke_token_ts: i64,
 }
 
-fn seed_previous_camera_grant(path: &std::path::Path) -> rusqlite::Result<()> {
-    let database = rusqlite::Connection::open(path.with_extension("camera-viewers.sqlite3"))?;
-    database.execute_batch(
-        "CREATE TABLE viewer_grants (identity TEXT PRIMARY KEY NOT NULL, rooms TEXT NOT NULL);
-         INSERT INTO viewer_grants VALUES ('previous-session', '[\"previous-room\"]');",
-    )
+#[tokio::test]
+async fn viewer_grants_survive_restart_and_have_one_recovery_owner() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("workspaces.sqlite3");
+    let identity = "previous-session";
+    let grants = ViewerGrants::open(&path)?;
+    assert!(ViewerGrants::open(&path).is_err());
+    for room in ["primary-room", "shared-room", "primary-room"] {
+        grants
+            .record(identity.into(), BTreeSet::from([room.into()]))
+            .await?;
+    }
+    let rooms = BTreeSet::from(["primary-room".into(), "shared-room".into()]);
+    drop(grants);
+    let grants = ViewerGrants::open(&path)?;
+    assert_eq!(grants.pending().await?, [(identity.to_owned(), rooms)]);
+    grants.finish(identity.into()).await?;
+    drop(grants);
+    assert_eq!(ViewerGrants::open(&path)?.pending().await?, []);
+    Ok(())
 }
 
 fn removal_service(
@@ -77,11 +91,16 @@ async fn removals_revoke_shared_rooms_without_closing_the_primary_room() -> anyh
     let capacity = Arc::new(tokio::sync::Semaphore::new(2));
     let database = tempfile::tempdir()?;
     let database_path = database.path().join("workspaces.sqlite3");
-    seed_previous_camera_grant(&database_path)?;
+    ViewerGrants::open(&database_path)?
+        .record(
+            "previous-session".into(),
+            BTreeSet::from(["previous-room".into()]),
+        )
+        .await?;
     let runtime = tokio::runtime::Handle::current();
     let recovered = SharedCameraJournal::recover(
         &runtime,
-        Arc::new(crate::web::LocalViewerGrants::open(&database_path)?),
+        Arc::new(ViewerGrants::open(&database_path)?),
         credentials.clone(),
     )
     .await?;
@@ -264,7 +283,7 @@ async fn connected_viewer_survives_original_deadline_but_lost_presence_expires()
     let database = tempfile::tempdir()?;
     let journal = SharedCameraJournal::recover(
         &tokio::runtime::Handle::current(),
-        Arc::new(LocalViewerGrants::open(
+        Arc::new(ViewerGrants::open(
             &database.path().join("workspaces.sqlite3"),
         )?),
         credentials.clone(),
@@ -350,7 +369,7 @@ async fn failed_removal_releases_capacity_only_after_confirmed_absence() -> anyh
     let database = tempfile::tempdir()?;
     let journal = SharedCameraJournal::recover(
         &tokio::runtime::Handle::current(),
-        Arc::new(LocalViewerGrants::open(
+        Arc::new(ViewerGrants::open(
             &database.path().join("workspaces.sqlite3"),
         )?),
         credentials.clone(),
@@ -398,7 +417,6 @@ async fn failed_removal_releases_capacity_only_after_confirmed_absence() -> anyh
 
 #[tokio::test]
 async fn recovery_coalesces_abandoned_grants_and_waits_out_the_join_window() -> anyhow::Result<()> {
-    use crate::workspace_catalog::ViewerGrantJournal;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let credentials = Credentials::from_values([
         Some(format!("http://{}", listener.local_addr()?)),
@@ -415,7 +433,7 @@ async fn recovery_coalesces_abandoned_grants_and_waits_out_the_join_window() -> 
     );
     let server = tokio::spawn(async move { axum::serve(listener, routes).await });
     let database = tempfile::tempdir()?;
-    let grants = Arc::new(LocalViewerGrants::open(
+    let grants = Arc::new(ViewerGrants::open(
         &database.path().join("workspaces.sqlite3"),
     )?);
     // WHY: The incident involved 605 grants across 1,252 room assignments on 20 robots.
@@ -491,6 +509,87 @@ async fn delayed_camera_revocation_preserves_a_same_second_replacement() -> anyh
     assert_eq!(removal.room, "robot");
     assert_eq!(removal.identity, "wrist");
     assert_eq!(removal.revoke_token_ts, 1_800_000_000);
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn recovery_removes_untracked_viewers_including_late_joins_but_keeps_current_grants()
+-> anyhow::Result<()> {
+    #[derive(prost::Message)]
+    struct Participant {
+        #[prost(string, tag = "2")]
+        identity: String,
+    }
+    #[derive(prost::Message)]
+    struct Participants {
+        #[prost(message, repeated, tag = "1")]
+        participants: Vec<Participant>,
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let credentials = Credentials::from_values([
+        Some(format!("http://{}", listener.local_addr()?)),
+        Some("fixture-key".into()),
+        Some("fixture-secret".into()),
+    ])?;
+    let (sender, mut removals) = tokio::sync::mpsc::unbounded_channel();
+    let viewer = || format!("workspace-viewer-{}", uuid::Uuid::new_v4().simple());
+    let current = viewer();
+    let abandoned = viewer();
+    let late = viewer();
+    let arrivals = [abandoned.clone(), late.clone()].into_iter();
+    let snapshots = Arc::new(std::sync::Mutex::new(arrivals));
+    let routes = removal_service(sender, Arc::new(tokio::sync::Notify::new())).route(
+        "/twirp/livekit.RoomService/ListParticipants",
+        post({
+            let current = current.clone();
+            move || {
+                let abandoned = snapshots.lock().unwrap().next().unwrap();
+                let participants = [current.clone(), "wrist".into(), abandoned]
+                    .into_iter()
+                    .map(|identity| Participant { identity })
+                    .collect();
+                async move { Participants { participants }.encode_to_vec() }
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await });
+    let database = tempfile::tempdir()?;
+    let grants = Arc::new(ViewerGrants::open(
+        &database.path().join("workspaces.sqlite3"),
+    )?);
+    let journal = SharedCameraJournal::recover(
+        &tokio::runtime::Handle::current(),
+        grants.clone(),
+        credentials,
+    )
+    .await?;
+    journal
+        .record(current.clone(), BTreeSet::from(["robot".into()]))
+        .await?;
+    let task = tokio::spawn(async move { journal.recover_room("robot").await });
+    assert_eq!(
+        next_removal(&mut removals, "untracked viewer stayed connected")
+            .await?
+            .identity,
+        abandoned
+    );
+    tokio::time::pause();
+    tokio::time::advance(SHARED_VIEWER_JOIN_WINDOW).await;
+    tokio::time::resume();
+    assert_eq!(
+        next_removal(&mut removals, "late join was not revoked")
+            .await?
+            .identity,
+        late
+    );
+    tokio::time::timeout(Duration::from_secs(5), task).await??;
+    assert!(removals.is_empty());
+    assert_eq!(
+        grants.pending().await?,
+        [(current, BTreeSet::from(["robot".into()]))]
+    );
     server.abort();
     Ok(())
 }

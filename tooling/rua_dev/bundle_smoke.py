@@ -3,6 +3,8 @@
 import asyncio
 import json
 import os
+import re
+import secrets
 import shutil
 import signal
 import socket
@@ -28,10 +30,14 @@ from hebbian_rua.client.contract.server_api import (
 )
 
 
-def available_port() -> int:
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        return int(listener.getsockname()[1])
+def server_address(process: subprocess.Popen[bytes], log: Path, deadline: float) -> str:
+    while process.poll() is None and time.monotonic() < deadline:
+        if match := re.search(
+            r"^HTTP on (http://127\.0\.0\.1:\d+)$", log.read_text(), re.M
+        ):
+            return match.group(1)
+        time.sleep(0.05)
+    raise RuntimeError("Server did not announce its address")
 
 
 def simulator_peer(socket_path: Path, stopped: threading.Event) -> None:
@@ -117,6 +123,9 @@ async def check_client(address: str) -> None:
     while time.monotonic() < deadline:
         async with RuaClient(address) as server:
             try:
+                if not await server.list_robots():
+                    await asyncio.sleep(0.05)
+                    continue
                 state = await server.control_group("arm").state()
             except ConnectionError as error:
                 # WHY: The HTTP socket can answer before the simulator finishes its handshake.
@@ -153,7 +162,6 @@ def check_server_cli(server_cli: str, address: str) -> None:
 
 
 def check_live_installation(server_binary: str) -> None:
-    port = available_port()
     stopped = threading.Event()
     with tempfile.TemporaryDirectory(
         prefix="rua-installed-check-", dir="/tmp"
@@ -162,46 +170,40 @@ def check_live_installation(server_binary: str) -> None:
         environment = {
             name: value
             for name, value in os.environ.items()
-            if not name.startswith(("HEBBIAN_", "LIVEKIT_"))
+            if not name.startswith(("HEBBIAN_", "LIVEKIT_", "RUA_"))
         }
-        config = directory / "configuration" / "controllers" / "main.json"
-        config.parent.mkdir(parents=True)
-        config.write_text(
-            json.dumps(
-                {
-                    "controller": "main",
-                    "revision": 1,
-                    "provisioning": {
-                        "deployment": {"mode": "simulator"},
-                        "control_groups": {
-                            "arm": {
-                                "source": "profile",
-                                "profile": "so101-sim-only-no-real-arm",
-                                "profile_control_group": "arm",
-                            }
-                        },
-                    },
+        operator = environment | {"RUA_MANAGEMENT_TOKEN": secrets.token_hex(32)}
+        provisioning = {
+            "deployment": {"mode": "simulator"},
+            "control_groups": {
+                "arm": {
+                    "source": "profile",
+                    "profile": "so101-sim-only-no-real-arm",
+                    "profile_control_group": "arm",
                 }
-            )
-        )
-        with (directory / "server.log").open("w+") as log:
+            },
+        }
+        log_path = directory / "server.log"
+        with log_path.open("w+") as log:
             process = subprocess.Popen(
                 [
                     "rua",
                     "server",
                     "start",
                     "--local-only-no-remote-cameras",
-                    "--configuration-directory",
-                    str(config.parent.parent),
                     "--work-directory",
                     temporary,
                     "--http-address",
-                    f"127.0.0.1:{port}",
+                    "127.0.0.1:0",
                     "--media-address",
                     "127.0.0.1:0",
                 ],
                 cwd=directory,
-                env=environment | {"HEBBIAN_RUA_SERVER": server_binary},
+                env=operator
+                | {
+                    "HEBBIAN_RUA_SERVER": server_binary,
+                    "RUA_DATABASE_URL": f"sqlite://{directory}/rua.sqlite3",
+                },
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
@@ -211,6 +213,23 @@ def check_live_installation(server_binary: str) -> None:
             try:
                 socket_path = directory / "arm.plant.sock"
                 deadline = time.monotonic() + 20
+                address = server_address(process, log_path, deadline)
+                subprocess.run(
+                    [
+                        "rua",
+                        "operator",
+                        "controllers",
+                        "apply",
+                        "main",
+                        "-",
+                        "--api-url",
+                        address,
+                    ],
+                    input=json.dumps(provisioning).encode(),
+                    env=operator,
+                    check=True,
+                    timeout=10,
+                )
                 connection = directory / "controllers/main/controller.connection"
                 while not connection.exists():
                     if process.poll() is not None or time.monotonic() > deadline:
@@ -239,8 +258,8 @@ def check_live_installation(server_binary: str) -> None:
                     target=simulator_peer, args=(socket_path, stopped), daemon=True
                 )
                 peer.start()
-                asyncio.run(check_client(f"http://127.0.0.1:{port}"))
-                check_server_cli("rua", f"http://127.0.0.1:{port}")
+                asyncio.run(check_client(address))
+                check_server_cli("rua", address)
             except Exception:
                 log.flush()
                 log.seek(0)

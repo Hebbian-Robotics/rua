@@ -177,11 +177,18 @@ pub(super) fn signed(time: Option<UnixNanos>) -> Result<Option<i64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::history::{HistorySources, test_submission};
+    use crate::runtime::history::{HistorySources, PostgresHistoryPool, test_submission};
     use crate::runtime::submissions::OperationId;
     use crate::runtime::{ClientAccount, ClientConnection, ClientIdentity, SessionOrigin};
     use hebbian_contracts::{HistoryQuery, JobProgram, SessionId};
     use std::sync::{Arc, Mutex};
+
+    fn ended(at: u64) -> SessionPhase {
+        SessionPhase::Ended {
+            reason: SessionEndReason::Requested,
+            ended_unix_nano: UnixNanos(at),
+        }
+    }
 
     fn session(id: u8, started: u64, phase: SessionPhase) -> SessionRecord {
         SessionRecord {
@@ -191,7 +198,12 @@ mod tests {
             origin: SessionOrigin::default(),
             started_at: UnixNanos(started),
             recording: None,
-            connections: vec![client(id, "viewer", started, None)],
+            connections: vec![client(
+                id,
+                "viewer",
+                started,
+                ended_at(&phase).map(|(at, _)| at.0),
+            )],
             phase,
         }
     }
@@ -301,10 +313,6 @@ mod tests {
 
     async fn check_time_range(open: OpenHistory<'_>) -> Result<()> {
         let history = open(HistorySources::none())?;
-        let ended = |at| SessionPhase::Ended {
-            reason: SessionEndReason::Requested,
-            ended_unix_nano: UnixNanos(at),
-        };
         for record in [
             session(1, 10, ended(20)),
             session(2, 30, ended(60)),
@@ -340,22 +348,24 @@ mod tests {
 
     async fn check_session_clients(open: OpenHistory<'_>) -> Result<()> {
         let history = open(HistorySources::none())?;
-        for (id, connections) in [
-            (
-                1,
-                vec![
+        for record in [
+            SessionRecord {
+                connections: vec![client(31, "only", 1, Some(5))],
+                ..session(1, 1, ended(5))
+            },
+            SessionRecord {
+                connections: vec![],
+                ..session(2, 6, ended(9))
+            },
+            SessionRecord {
+                connections: vec![
                     client(13, "first", 10, Some(20)),
                     client(11, "second", 40, None),
                     client(12, "third", 40, Some(50)),
                 ],
-            ),
-            (2, vec![]),
-            (3, vec![client(31, "only", 30, Some(45))]),
+                ..session(3, 10, SessionPhase::Active)
+            },
         ] {
-            let record = SessionRecord {
-                connections,
-                ..session(id, u64::from(id), SessionPhase::Active)
-            };
             history.save_session(record).await?;
         }
         let matches = history
@@ -369,16 +379,16 @@ mod tests {
         assert_eq!(
             clients,
             [
-                (3, vec![("only", 30, Some(45))]),
-                (2, vec![]),
                 (
-                    1,
+                    10,
                     vec![
                         ("first", 10, Some(20)),
                         ("second", 40, None),
                         ("third", 40, Some(50)),
                     ]
                 ),
+                (6, vec![]),
+                (1, vec![("only", 1, Some(5))]),
             ]
         );
         Ok(())
@@ -392,10 +402,11 @@ mod tests {
         assert!(!empty.truncated);
 
         for id in 1..=100 {
-            let mut record = session(id, u64::from(id), SessionPhase::Active);
+            let started = u64::from(id);
+            let mut record = session(id, started, ended(started + 1));
             if id == 100 {
                 record.connections = (102..=251)
-                    .map(|connection| client(connection, "viewer", 100, None))
+                    .map(|connection| client(connection, "viewer", 100, Some(101)))
                     .collect();
             }
             history.save_session(record).await?;
@@ -472,14 +483,8 @@ mod tests {
     async fn check_workspaces_are_separate(open: OpenHistory<'_>) -> Result<()> {
         let history = open(HistorySources::none())?;
         for (id, workspace) in [(1, "before-the-move"), (2, "after-the-move")] {
-            let mut record = session(
-                id,
-                u64::from(id),
-                SessionPhase::Ended {
-                    reason: SessionEndReason::Requested,
-                    ended_unix_nano: UnixNanos(10),
-                },
-            );
+            let started = u64::from(id);
+            let mut record = session(id, started, ended(started + 1));
             record.origin.workspace_id = Some(workspace.into());
             history.save_session(record).await?;
         }
@@ -564,14 +569,13 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires a TLS Postgres test database with the hosted history migrations"]
+    #[ignore = "requires PostgreSQL"]
     async fn postgres_sessions_behave_like_local_sessions() -> Result<()> {
         async fn check_with_postgres(
             check: impl AsyncFn(OpenHistory<'_>) -> Result<()>,
         ) -> Result<()> {
-            let url = std::env::var("RUA_HISTORY_TEST_DATABASE_URL")?;
             let group: Arc<str> = Arc::from(uuid::Uuid::new_v4().to_string());
-            let pool = crate::runtime::PostgresHistoryPool::new(&url)?;
+            let pool = PostgresHistoryPool::for_test().await?;
             check(&|sources| {
                 Ok(JobHistory::open_postgres(
                     &pool,
@@ -589,20 +593,19 @@ mod tests {
         check_with_postgres(check_session_filters).await
     }
 
-    fn postgres_history_in_new_group() -> Result<JobHistory> {
-        let url = std::env::var("RUA_HISTORY_TEST_DATABASE_URL")?;
+    async fn postgres_history_in_new_group() -> Result<JobHistory> {
         Ok(JobHistory::open_postgres(
-            &crate::runtime::PostgresHistoryPool::new(&url)?,
+            &PostgresHistoryPool::for_test().await?,
             uuid::Uuid::new_v4().to_string().into(),
             HistorySources::none(),
         ))
     }
 
     #[tokio::test]
-    #[ignore = "requires a TLS Postgres test database with the hosted history migrations"]
+    #[ignore = "requires PostgreSQL"]
     async fn postgres_sessions_list_clients_by_time_then_id_whatever_order_they_were_saved()
     -> Result<()> {
-        let history = postgres_history_in_new_group()?;
+        let history = postgres_history_in_new_group().await?;
         let record = SessionRecord {
             connections: vec![
                 client(12, "third", 40, None),
@@ -627,11 +630,11 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires a TLS Postgres test database with the hosted history migrations"]
+    #[ignore = "requires PostgreSQL"]
     async fn postgres_sessions_with_the_same_id_stay_in_their_own_group() -> Result<()> {
         let groups = [
-            (postgres_history_in_new_group()?, "ours"),
-            (postgres_history_in_new_group()?, "theirs"),
+            (postgres_history_in_new_group().await?, "ours"),
+            (postgres_history_in_new_group().await?, "theirs"),
         ];
         for (history, name) in &groups {
             let record = SessionRecord {

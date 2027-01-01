@@ -3,6 +3,70 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// A calibrated SO-101 on the controller computer. These are the two
+/// registration documents, never paths into either computer's registry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct So101Enrollment {
+    pub serial: crate::AdapterSerial,
+    #[schemars(extend("maxLength" = 4096))]
+    pub setup_toml: String,
+    #[schemars(extend("maxLength" = 8192))]
+    pub calibration_json: String,
+}
+
+/// Ask the server to allocate a controller in an administered workspace.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RobotEnrollmentRequest {
+    pub name: crate::Identifier,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<uuid::Uuid>,
+    /// Private random ID for retrying this request from the same account.
+    pub request_id: uuid::Uuid,
+    /// Only accepted on a listener explicitly configured for physical SO-101 arms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub so101: Option<So101Enrollment>,
+}
+
+/// A single-use code for the robot computer. Never display or log this response.
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct RobotEnrollment {
+    pub name: crate::Identifier,
+    pub endpoint: String,
+    pub pairing_code: uuid::Uuid,
+}
+
+/// Safe diagnostics from the controller companion to the CLI during enrollment.
+/// No variant carries credentials, transport messages or server-provided text.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControllerPairingFailure {
+    HardwareUnavailable,
+    ConnectionInUse,
+    ConnectionExists,
+    StorageUnavailable,
+    SecureConnection,
+    CodeRejected,
+    ServiceUnavailable,
+    SaveAfterRedemption,
+}
+
+impl std::fmt::Display for ControllerPairingFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::HardwareUnavailable => "Cannot verify the selected SO-101. Check the connected adapter and its local calibration.",
+            Self::ConnectionInUse => "The controller connection is in use. Stop the other controller or choose another --connection-file.",
+            Self::ConnectionExists => "The controller connection already exists. Choose a new --connection-file.",
+            Self::StorageUnavailable => "Cannot prepare the controller connection file. Check the directory and its permissions.",
+            Self::SecureConnection => "Cannot establish a secure controller connection. Check the endpoint and its TLS certificate.",
+            Self::CodeRejected => "The server rejected the pairing code. It may have expired or already been used.",
+            Self::ServiceUnavailable => "The controller pairing service is unavailable. Retry the same command within 15 minutes.",
+            Self::SaveAfterRedemption => "The pairing code was redeemed but the connection could not be saved. Contact the server operator.",
+        })
+    }
+}
+
 /// A workspace available to the current operator.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct WorkspaceSummary {
@@ -189,6 +253,16 @@ pub enum AccountStatus {
 pub enum AccountTokenScope {
     Read,
     Control,
+}
+
+impl AccountTokenScope {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Control => "control",
+        }
+    }
 }
 
 /// Request to issue a token for the signed-in account.

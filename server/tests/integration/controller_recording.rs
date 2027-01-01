@@ -1,3 +1,4 @@
+use std::mem::DropGuard;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -184,16 +185,6 @@ enum RecorderShutdown {
     Unexpected,
 }
 
-struct RecorderGroupCleanup(Option<nix::unistd::Pid>);
-
-impl Drop for RecorderGroupCleanup {
-    fn drop(&mut self) {
-        if let Some(group) = self.0.take() {
-            let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
-        }
-    }
-}
-
 async fn exercise_recorder_cleanup(
     shutdown: RecorderShutdown,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -223,9 +214,10 @@ async fn exercise_recorder_cleanup(
         }
     })
     .await?;
-    let mut cleanup = RecorderGroupCleanup(Some(nix::unistd::Pid::from_raw(
-        std::fs::read_to_string(leader_pid)?.parse()?,
-    )));
+    let group = nix::unistd::Pid::from_raw(std::fs::read_to_string(leader_pid)?.parse()?);
+    let cleanup = DropGuard::new(group, |group| {
+        let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
+    });
     assert_eq!(
         tokio::time::timeout(deadline, worker_output.read_u8()).await??,
         b'x'
@@ -252,6 +244,6 @@ async fn exercise_recorder_cleanup(
         matches!(end, Ok(Ok(0))),
         "{shutdown:?}: recorder worker kept its pipe open: {end:?}"
     );
-    cleanup.0 = None;
+    DropGuard::dismiss(cleanup);
     Ok(())
 }

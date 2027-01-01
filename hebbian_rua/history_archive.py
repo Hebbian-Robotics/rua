@@ -200,6 +200,14 @@ def _sha256(path: Path) -> str:
         return hashlib.file_digest(data, "sha256").hexdigest()
 
 
+def _has_sessions(history: sqlite3.Connection) -> bool:
+    # CONSTRAINT: Archives from servers without sessions have no table for them.
+    table = history.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sessions'"
+    ).fetchone()
+    return table is not None
+
+
 def _copy_recordings(
     history: sqlite3.Connection, sources: Sequence[Path], destination: Path
 ) -> None:
@@ -207,9 +215,17 @@ def _copy_recordings(
     # INVARIANT: Index only files materialized in this archive.
     with history:
         history.execute("DELETE FROM history_archive_artifacts")
-        for (name,) in history.execute(
-            "SELECT DISTINCT payload ->> '$.name' FROM job_events WHERE kind = 'recording'"
-        ):
+        references = """
+            SELECT DISTINCT payload ->> '$.name' FROM job_events WHERE kind = 'recording'
+        """
+        if _has_sessions(history):
+            # WHY: A recorded session can end without ever submitting a job.
+            references += """
+                UNION
+                SELECT session ->> '$.recording' FROM sessions
+                WHERE session ->> '$.recording' IS NOT NULL
+            """
+        for (name,) in history.execute(references):
             if not isinstance(name, str):
                 raise HistoryArchiveError("Recording reference is missing its name")
             _copy_recording(history, sources, destination, name)
@@ -375,10 +391,7 @@ def _collect_sessions(
     source: sqlite3.Connection,
     snapshots: defaultdict[str, set[_SessionRow]],
 ) -> None:
-    # CONSTRAINT: Archives from servers without sessions have no table for them.
-    if not source.execute(
-        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sessions'"
-    ).fetchone():
+    if not _has_sessions(source):
         return
     for statement in _SESSIONS_SCHEMA:
         target.execute(statement)

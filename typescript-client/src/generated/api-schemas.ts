@@ -1846,8 +1846,29 @@ export type ControllerDeploymentModeSchemaType = z.infer<
   typeof controllerDeploymentModeSchema
 >;
 
+export const so101EnrollmentSchema = z
+  .strictObject({
+    calibration_json: z.string().max(8192),
+    serial: z
+      .string()
+      .regex(/^[A-Za-z0-9_-]{1,64}$/)
+      .describe(
+        "The serial of an arm's USB controller board. A replaced board is a new arm.",
+      ),
+    setup_toml: z.string().max(4096),
+  })
+  .describe(
+    "A calibrated SO-101 on the controller computer. These are the two\nregistration documents, never paths into either computer's registry.",
+  );
+
+export type So101EnrollmentSchemaType = z.infer<typeof so101EnrollmentSchema>;
+
 export const provisionedControlGroupSchema = z
   .discriminatedUnion("source", [
+    z.strictObject({
+      arm: so101EnrollmentSchema,
+      source: z.enum(["paired_so101"]),
+    }),
     z.strictObject({
       base_pose: z.union([basePoseSchema, z.null().nullable()]).optional(),
       relative_to: z
@@ -3754,6 +3775,42 @@ export const robotDescriptionSchema = z
   );
 
 export type RobotDescriptionSchemaType = z.infer<typeof robotDescriptionSchema>;
+
+export const robotEnrollmentSchema = z
+  .object({
+    endpoint: z.string(),
+    name: z.string(),
+    pairing_code: z.uuid(),
+  })
+  .describe(
+    "A single-use code for the robot computer. Never display or log this response.",
+  );
+
+export type RobotEnrollmentSchemaType = z.infer<typeof robotEnrollmentSchema>;
+
+export const robotEnrollmentRequestSchema = z
+  .strictObject({
+    name: z.string(),
+    request_id: z
+      .uuid()
+      .describe(
+        "Private random ID for retrying this request from the same account.",
+      ),
+    so101: z
+      .union([so101EnrollmentSchema, z.null().nullable()])
+      .optional()
+      .describe(
+        "Only accepted on a listener explicitly configured for physical SO-101 arms.",
+      ),
+    workspace_id: z.uuid().nullish(),
+  })
+  .describe(
+    "Ask the server to allocate a controller in an administered workspace.",
+  );
+
+export type RobotEnrollmentRequestSchemaType = z.infer<
+  typeof robotEnrollmentRequestSchema
+>;
 
 export const sessionClientSchema = z
   .object({

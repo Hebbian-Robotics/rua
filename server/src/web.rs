@@ -4,7 +4,8 @@
 
 mod controller;
 mod workspace_camera_journal;
-pub use workspace_camera_journal::{LocalViewerGrants, SharedCameraJournal};
+pub use workspace_camera_journal::SharedCameraJournal;
+pub(crate) use workspace_camera_journal::ViewerGrants;
 #[cfg(test)]
 mod workspace_camera_tests;
 

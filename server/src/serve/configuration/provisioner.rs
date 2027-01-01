@@ -4,16 +4,18 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::controller_connection::PlantSelection;
+use crate::run::enrollment::EnrollmentPool;
 use anyhow::{Context, ensure};
 use hebbian_contracts::{
     ControllerDeploymentMode, ControllerProvisioning, ProvisionedControlGroup,
 };
-use hebbian_rua_server::controller_pairing::PairingIssuer;
+use hebbian_rua_server::controller_pairing::{PairingIssuer, PairingSource};
 use hebbian_rua_server::controller_supervisor::RemoteControllerListener;
 use hebbian_rua_server::profile::{self, RobotProfile};
 use hebbian_rua_server::web::WebSettings;
 use server_access::new_room_name;
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 
 use super::control_groups::{
     ControlGroupBuilder, ControlGroupPlant, SimulatorTimeouts, validate_controller_members,
@@ -26,6 +28,7 @@ use crate::run::{ApiDeployment, ControllerDeployment, ControllerGroup};
 // holds the server's own settings, which no record may change.
 pub(super) struct Provisioner {
     files_directory: PathBuf,
+    pub(super) enrollment: Option<Arc<EnrollmentPool>>,
     profile_directory: PathBuf,
     trace_root: PathBuf,
     work_directory: PathBuf,
@@ -76,6 +79,7 @@ impl Provisioner {
     ) -> Self {
         Self {
             files_directory: directories.files,
+            enrollment: None,
             profile_directory: directories.profiles,
             trace_root: directories.traces,
             work_directory: directories.work,
@@ -96,10 +100,13 @@ impl Provisioner {
         name: &str,
         provisioning: &ControllerProvisioning,
     ) -> anyhow::Result<Vec<ConfiguredControlGroup>> {
+        let scratch = tempfile::tempdir()?;
         let (control_groups, _) = self.prepare_control_groups(
             name,
             provisioning,
             &ControlGroupDefinitionSource::Provisioned,
+            &scratch.path().join("traces"),
+            scratch.path(),
         )?;
         Ok(control_groups)
     }
@@ -109,13 +116,15 @@ impl Provisioner {
         name: &str,
         provisioning: &ControllerProvisioning,
         control_groups: &ControlGroupDefinitionSource<'_>,
+        trace_root: &Path,
+        work_directory: &Path,
     ) -> anyhow::Result<(Vec<ConfiguredControlGroup>, ControlGroupBuilder)> {
         profile::validate_control_group_names([name]).context("Invalid controller name")?;
         let plant = ControlGroupPlant::of(&provisioning.deployment, &self.simulator);
         // CONSTRAINT: Trace directories are keyed by controller name, not storage ID.
-        let trace_directory = isolated_directory(&self.trace_root, name)?;
+        let trace_directory = isolated_directory(trace_root, name)?;
         // INVARIANT: A rejected simulator cannot overwrite another controller's files.
-        let directory = isolated_directory(&self.work_directory.join("controllers"), name)?;
+        let directory = isolated_directory(&work_directory.join("controllers"), name)?;
         let registered = ControlGroupBuilder {
             profile_directory: self.profile_directory.clone(),
             trace_directory,
@@ -142,8 +151,13 @@ impl Provisioner {
         provisioning: &ControllerProvisioning,
         control_groups: &ControlGroupDefinitionSource<'_>,
     ) -> anyhow::Result<Template> {
-        let (configured, registered) =
-            self.prepare_control_groups(name, provisioning, control_groups)?;
+        let (configured, registered) = self.prepare_control_groups(
+            name,
+            provisioning,
+            control_groups,
+            &self.trace_root,
+            &self.work_directory,
+        )?;
         let storage_id = provisioning
             .storage_id
             .as_ref()
@@ -159,8 +173,7 @@ impl Provisioner {
             media_address,
             &configured,
         )?;
-        let deployment =
-            self.deployment(name, &provisioning.deployment, &configured, &mut resources)?;
+        let deployment = self.deployment(name, provisioning, &configured, &mut resources)?;
         let group = ControllerGroup {
             name: name.to_owned(),
             control_groups: configured,
@@ -229,6 +242,9 @@ impl Provisioner {
                     let name = name.as_str();
                     let base_pose = poses.get(name).copied();
                     let configured = match control_group {
+                        ProvisionedControlGroup::PairedSo101 { arm } => {
+                            builder.build_paired_so101(name, arm, directory)
+                        }
                         ProvisionedControlGroup::Registered { serial, .. } => {
                             builder.build_registered(name, serial, base_pose, directory)
                         }
@@ -387,11 +403,11 @@ impl Provisioner {
     fn deployment(
         &self,
         controller: &str,
-        mode: &ControllerDeploymentMode,
+        provisioning: &ControllerProvisioning,
         control_groups: &[ConfiguredControlGroup],
         resources: &mut ExclusiveControllerResources,
     ) -> anyhow::Result<ControllerDeployment> {
-        let plant = match mode {
+        let plant = match &provisioning.deployment {
             ControllerDeploymentMode::Hardware => PlantSelection::ConfiguredHardware,
             ControllerDeploymentMode::Simulator => PlantSelection::Simulator {
                 socket_directory: self.work_directory.canonicalize()?,
@@ -430,6 +446,9 @@ impl Provisioner {
                 return Ok(ControllerDeployment::Remote(Box::new(
                     RemoteControllerListener {
                         address: *address,
+                        paired_so101: provisioning.control_groups.values().any(|group| {
+                            matches!(group, ProvisionedControlGroup::PairedSo101 { .. })
+                        }),
                         credential,
                         usb_serials: control_groups
                             .iter()
@@ -439,7 +458,12 @@ impl Provisioner {
                                 })
                             })
                             .collect(),
-                        pairing_code_file: resources.pairing_file.clone(),
+                        pairing: PairingSource::for_listener(
+                            resources.pairing_file.clone(),
+                            self.enrollment.as_deref(),
+                            provisioning,
+                            controller,
+                        ),
                         pairing_issuer,
                         trace_directories: BTreeMap::new(),
                         trace_archive: None,
@@ -631,8 +655,7 @@ fn grouped_media_room(
     format!("rua-{}", hex::encode(digest.finalize()))
 }
 
-// INVARIANT: These storage paths predate the one-robot-per-API model and must not
-// change, or hosted robots lose their data.
+// INVARIANT: Reopening a robot must resolve to the same recordings and traces.
 pub(super) struct RobotStorageRoots {
     recordings: PathBuf,
     pub(super) default_traces: PathBuf,

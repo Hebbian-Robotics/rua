@@ -108,17 +108,15 @@ def test_simulator_and_server_state_use_the_selected_arm_in_a_reused_directory(
         work = Path(directory)
         (work / "bench_a.json").write_text("obsolete profile")
         (work / ".simulator-control-groups.json").write_text('["bench_a"]')
+        database_path = tmp_path / "rua.sqlite3"
+        write_server_config(
+            tmp_path / "server.json", database_path, profile, "simulator", ("bench_b",)
+        )
         server = ServerProcess(
             [
                 "--local-only-no-remote-cameras",
                 "--config",
                 str(tmp_path / "server.json"),
-                "--configuration-directory",
-                str(
-                    write_server_config(
-                        tmp_path / "server.json", profile, "simulator", ("bench_b",)
-                    )
-                ),
                 "--work-directory",
                 directory,
                 "--http-address",
@@ -129,7 +127,7 @@ def test_simulator_and_server_state_use_the_selected_arm_in_a_reused_directory(
                 str(work / "traces"),
             ],
             executable=server_binary,
-            workspace_database=tmp_path / "workspaces.sqlite3",
+            database_path=database_path,
         )
         try:
             address = server.http_server()

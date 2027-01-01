@@ -8,15 +8,27 @@ when viewed from above. Limits are −1.57 to 1.57 radians and effort is in
 newton-metres.
 
 From a [prepared checkout](../../docs/install-from-source.md#prepare-the-checkout),
-build the server and CLI, then start the server.
+build the server and CLI, then start the server with a temporary SQLite
+database. Use an interactive shell with job control.
 
 ```sh
 cargo build --locked -p hebbian-rua-server -p hebbian-rua
+demo="$(mktemp -d)"
+token="$(openssl rand -hex 32)"
+RUA_DATABASE_URL="sqlite://$demo/rua.sqlite3" RUA_MANAGEMENT_TOKEN="$token" \
 target/debug/hebbian-rua-server serve \
   --config examples/rotary_joint/server.json \
-  --configuration-directory examples/rotary_joint/configuration \
   --http-address 127.0.0.1:18792 \
-  --local-only-no-remote-cameras
+  --local-only-no-remote-cameras &
+```
+
+When the server prints its HTTP address, register the controller in the same
+shell and bring the server back to the foreground.
+
+```sh
+RUA_MANAGEMENT_TOKEN="$token" RUA_API_URL=http://127.0.0.1:18792 \
+  target/debug/rua operator controllers apply main examples/rotary_joint/configuration/controllers/main.json
+fg
 ```
 
 Run the printed [controller command](../../docs/controller.md#start-a-controller-on-the-server-host)

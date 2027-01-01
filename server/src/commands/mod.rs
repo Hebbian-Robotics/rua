@@ -1,6 +1,6 @@
 //! The command line: its arguments and commands.
 mod serve;
-pub(crate) use serve::ServeArguments;
+pub(crate) use serve::{HttpArguments, ServeArguments};
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -29,6 +29,8 @@ pub(crate) struct ControllerCli {
 
 #[derive(Subcommand)]
 pub(crate) enum ControllerCommand {
+    #[command(name = "enrollment-so101", hide = true)]
+    EnrollmentSo101 { serial: String },
     /// Run the motor controller and attach it to a RUA server.
     Controller(ControllerArguments),
     /// Supervise the motor loop separately from a replaceable controller.
@@ -86,7 +88,7 @@ pub(crate) enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         arguments: Vec<OsString>,
     },
-    /// List control groups assigned to a hosted workspace.
+    /// List control groups assigned to a workspace.
     #[command(disable_help_flag = true)]
     ControlGroups {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -196,7 +198,7 @@ pub(crate) enum Command {
         #[arg(long)]
         urdf_limits: bool,
     },
-    /// Resolve a complete server.json and report group configurations without starting devices.
+    /// Resolve the database controller records and static server settings without starting devices.
     CheckSetup {
         #[command(flatten)]
         arguments: Box<serve::ServeArguments>,
@@ -283,6 +285,21 @@ fn parse_control_group(text: &str) -> Result<(String, PathBuf), String> {
 }
 
 #[derive(clap::Args)]
+pub(crate) struct PairingArguments {
+    /// Redeem a one-time pairing code and remember this controller group.
+    #[arg(long, requires = "server_endpoint", conflicts_with_all = ["control_groups"])]
+    pub(crate) pair: bool,
+    /// Redeem a pairing code from stdin into a new private connection file and exit.
+    #[arg(long, requires = "server_endpoint", conflicts_with_all = [
+        "pair", "control_groups", "motor_runtime", "hardware", "socket_directory",
+        "plant_lag_seconds", "managed_child", "health_address"
+    ])]
+    pub(crate) pair_only: bool,
+    #[arg(long, requires = "pair_only", hide = true)]
+    pub(crate) so101: Option<String>,
+}
+
+#[derive(clap::Args)]
 pub(crate) struct ControllerArguments {
     /// Use the independently supervised motor runtime in this private directory.
     #[arg(long, conflicts_with_all = ["control_groups", "socket_directory", "hardware", "managed_child", "plant_lag_seconds"])]
@@ -295,10 +312,9 @@ pub(crate) struct ControllerArguments {
     pub(crate) control_groups: Vec<(String, PathBuf)>,
     #[arg(long)]
     pub(crate) server_endpoint: Option<String>,
-    /// Redeem a one-time pairing code and remember this controller group.
-    #[arg(long, requires = "server_endpoint", conflicts_with_all = ["control_groups"])]
-    pub(crate) pair: bool,
-    /// Use the private connection file printed by serve or saved by --pair.
+    #[command(flatten)]
+    pub(crate) pairing: PairingArguments,
+    /// Use the private connection file printed by serve or saved by --pair or --pair-only.
     #[arg(long)]
     pub(crate) connection_file: Option<PathBuf>,
     #[arg(long, hide = true, requires = "connection_file", conflicts_with_all = ["control_groups", "pair", "server_endpoint"])]

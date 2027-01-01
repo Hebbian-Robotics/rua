@@ -1,14 +1,10 @@
 {
-  "controller": "main",
-  "revision": 1,
-  "provisioning": {
-    "deployment": { "mode": "hardware" },
-    "control_groups": {
-      "bench": {
-        "source": "profile",
-        "profile": "head.toml",
-        "profile_control_group": "head"
-      }
+  "deployment": { "mode": "hardware" },
+  "control_groups": {
+    "bench": {
+      "source": "profile",
+      "profile": "head.toml",
+      "profile_control_group": "head"
     }
   }
 }

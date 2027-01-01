@@ -13,6 +13,8 @@ use prost::Message;
 use std::fmt::Write as _;
 use std::io::{Read, Write};
 
+use crate::controller_connection::EnrollmentBinding;
+
 pub(crate) const DEFAULT_STAND_IN_LAG_SECONDS: f64 = 0.05;
 
 pub(crate) fn read_config(path: &Path) -> anyhow::Result<ControllerConfigInput> {
@@ -91,6 +93,7 @@ pub(crate) struct DownloadedControlGroups {
 pub(crate) fn download_control_groups(
     endpoint: &tonic::transport::Endpoint,
     credential: &str,
+    binding: Option<&EnrollmentBinding>,
     wait_for_usb: Option<&AtomicBool>,
 ) -> anyhow::Result<DownloadedControlGroups> {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -114,7 +117,7 @@ pub(crate) fn download_control_groups(
             || directory.path().join("models"),
             |cache| cache.join("rua/controller-models"),
         );
-    install_configuration(configuration, directory, wait_for_usb, |digest| {
+    install_configuration(configuration, directory, binding, wait_for_usb, |digest| {
         runtime.block_on(cached_controller_model(
             &channel,
             credential,
@@ -149,6 +152,7 @@ pub(crate) fn install_cached_assignment(
     install_configuration(
         configuration,
         tempfile::tempdir()?,
+        None,
         Some(shutdown),
         |digest| {
             let file = cache.join(format!("{}.pb", model_name(&digest)?));
@@ -160,22 +164,32 @@ pub(crate) fn install_cached_assignment(
 fn install_configuration(
     configuration: ControllerConfiguration,
     directory: tempfile::TempDir,
+    binding: Option<&EnrollmentBinding>,
     wait_for_usb: Option<&AtomicBool>,
     mut load_model: impl FnMut([u8; 32]) -> anyhow::Result<ControllerModel>,
 ) -> anyhow::Result<DownloadedControlGroups> {
     let id = validate_assignment(&configuration)?;
+    if let Some(binding) = binding {
+        validate_enrolled_groups(binding, &configuration.control_groups)?;
+    }
     let control_groups = configuration
         .control_groups
         .into_iter()
         .map(|control_group| {
             let model = load_model(control_group.expected_model_digest()?)?;
-            let path = install_control_group(&control_group, model, directory.path(), wait_for_usb)
-                .with_context(|| {
-                    format!(
-                        "Cannot set up assigned control group {}",
-                        control_group.name
-                    )
-                })?;
+            let path = install_control_group(
+                &control_group,
+                model,
+                directory.path(),
+                binding,
+                wait_for_usb,
+            )
+            .with_context(|| {
+                format!(
+                    "Cannot set up assigned control group {}",
+                    control_group.name
+                )
+            })?;
             Ok((control_group.name, path))
         })
         .collect::<anyhow::Result<_>>()?;
@@ -184,6 +198,24 @@ fn install_configuration(
         id,
         _directory: directory,
     })
+}
+
+fn validate_enrolled_groups(
+    binding: &EnrollmentBinding,
+    control_groups: &[AssignedControlGroup],
+) -> anyhow::Result<()> {
+    let [group] = control_groups else {
+        anyhow::bail!("An enrolled robot requires exactly one assigned control group");
+    };
+    let expected_serial = match binding {
+        EnrollmentBinding::StandIn => None,
+        EnrollmentBinding::So101 { arm } => Some(arm.serial.as_str()),
+    };
+    ensure!(
+        group.usb_serial.as_deref() == expected_serial,
+        "The assigned USB adapter does not match the enrolled robot"
+    );
+    Ok(())
 }
 
 fn model_name(digest: &[u8; 32]) -> Result<String, std::fmt::Error> {
@@ -251,6 +283,7 @@ fn install_control_group(
     control_group: &AssignedControlGroup,
     model: ControllerModel,
     directory: &Path,
+    binding: Option<&EnrollmentBinding>,
     wait_for_usb: Option<&AtomicBool>,
 ) -> anyhow::Result<PathBuf> {
     let directory = directory.join(&control_group.name);
@@ -258,8 +291,30 @@ fn install_control_group(
         &control_group.config_json,
         model,
         &directory,
-    )?;
+    )
+    .map_err(|error| {
+        // WHY: A parser diagnostic can contain raw calibration values from the assignment.
+        if matches!(binding, Some(EnrollmentBinding::So101 { .. })) {
+            anyhow::anyhow!("Cannot load the assigned SO-101 configuration and model")
+        } else {
+            error
+        }
+    })?;
     input.trace_directory = hebbian_rua_controller::config::default_trace_directory();
+    // ROBOT-SAFETY: Check the assigned model, limits and enrolled calibration
+    // before the driver resolves any device supplied by the server.
+    match binding {
+        Some(EnrollmentBinding::StandIn) => ensure!(
+            input.backend.is_none() && input.sim_plant.is_none(),
+            "A stand-in enrollment cannot be assigned a hardware or simulator backend"
+        ),
+        Some(EnrollmentBinding::So101 { arm }) => {
+            crate::so101::verify_configuration(arm, &input).map_err(|_| {
+                anyhow::anyhow!("The assigned SO-101 does not match the enrolled hardware, profile or calibration")
+            })?;
+        }
+        None => {}
+    }
     let serial = control_group
         .usb_serial
         .clone()
@@ -275,6 +330,13 @@ fn install_control_group(
             shutdown: wait_for_usb,
         },
     )?;
+    if let Some(EnrollmentBinding::So101 { arm }) = binding {
+        // ROBOT-SAFETY: Binding only resolves a port. Check local calibration
+        // after the wait and before publishing a runnable configuration.
+        crate::so101::verify_local_setup(arm).map_err(|_| {
+            anyhow::anyhow!("Local SO-101 setup or calibration differs from the enrollment")
+        })?;
+    }
     let config_path = directory.join("arm.json");
     std::fs::write(&config_path, serde_json::to_vec(&input)?)?;
     Ok(config_path)
@@ -320,6 +382,51 @@ mod tests {
     }
 
     #[test]
+    fn enrollment_rejects_missing_substituted_and_extra_adapters() -> anyhow::Result<()> {
+        let binding = EnrollmentBinding::So101 {
+            arm: hebbian_contracts::So101Enrollment {
+                serial: "ARM_A".to_owned().try_into().map_err(anyhow::Error::msg)?,
+                setup_toml: String::new(),
+                calibration_json: String::new(),
+            },
+        };
+        let mut groups = [AssignedControlGroup::default()];
+        assert!(validate_enrolled_groups(&binding, &groups).is_err());
+        groups[0].usb_serial = Some("ARM_B".into());
+        assert!(validate_enrolled_groups(&binding, &groups).is_err());
+        groups[0].usb_serial = Some("ARM_A".into());
+        validate_enrolled_groups(&binding, &groups)?;
+        assert!(validate_enrolled_groups(&EnrollmentBinding::StandIn, &groups).is_err());
+        let extra = [groups[0].clone(), groups[0].clone()];
+        assert!(validate_enrolled_groups(&binding, &extra).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_stand_in_cannot_be_reassigned_to_hardware_without_a_serial() -> anyhow::Result<()> {
+        let (mut group, model) = bundle()?;
+        let install = |group: AssignedControlGroup| {
+            install_configuration(
+                ControllerConfiguration {
+                    control_groups: vec![group],
+                    configuration_id: uuid::Uuid::new_v4().as_bytes().to_vec(),
+                },
+                tempfile::tempdir()?,
+                Some(&EnrollmentBinding::StandIn),
+                None,
+                |_| Ok(model.clone()),
+            )
+        };
+        install(group.clone())?;
+        let mut config: serde_json::Value = serde_json::from_slice(&group.config_json)?;
+        config["backend"] = serde_json::json!({"name": "feetech", "settings": {}});
+        group.config_json = serde_json::to_vec(&config)?;
+        let error = install(group).err().context("Stand-in accepted hardware")?;
+        assert!(format!("{error:#}").contains("A stand-in enrollment"));
+        Ok(())
+    }
+
+    #[test]
     fn model_cache_rejects_corrupt_content() -> anyhow::Result<()> {
         let cache = tempfile::tempdir()?;
         let model_file = cache.path().join("model.pb");
@@ -341,6 +448,7 @@ mod tests {
             &control_group,
             model,
             destination.path(),
+            None,
             None,
         )?)?;
         let urdf = destination.path().join("arm/assets/model.urdf");
@@ -375,7 +483,7 @@ mod tests {
             path: "policy.onnx".into(),
             content: content.as_slice().into(),
         });
-        let installed = install_control_group(&assigned, model, destination.path(), None)?;
+        let installed = install_control_group(&assigned, model, destination.path(), None, None)?;
         let local: ControllerConfigInput = serde_json::from_slice(&std::fs::read(installed)?)?;
         let policy = local
             .policy
@@ -400,7 +508,8 @@ mod tests {
             (duplicate, "Duplicate controller asset"),
         ] {
             let destination = tempfile::tempdir()?;
-            let result = install_control_group(&control_group, model, destination.path(), None);
+            let result =
+                install_control_group(&control_group, model, destination.path(), None, None);
             assert_eq!(
                 result.err().as_ref().map(ToString::to_string).as_deref(),
                 Some(error_message)

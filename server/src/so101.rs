@@ -1,9 +1,17 @@
+mod enrollment;
+
+pub(crate) use enrollment::{
+    PROFILE_ASSETS, connected_enrollment, paired_configuration, validate_enrollment,
+    verify_configuration, verify_local_setup,
+};
+
 use std::path::Path;
 
 use anyhow::{Context, ensure};
+use hebbian_contracts::ControllerConfigInput;
 use hebbian_rua_controller::hardware::profile::HardwareProfile;
-use hebbian_rua_server::profile::RobotProfile;
 use hebbian_rua_server::profile::discovery::load_registered_profile;
+use hebbian_rua_server::profile::{JointLimitSource, RobotProfile, controller_config_input};
 use hebbian_rua_so101::registration::CONTROL_GROUP_NAME;
 use hebbian_rua_so101::{So101Profile, selection};
 
@@ -13,6 +21,19 @@ pub(crate) struct RegisteredArmSelection<'a> {
 }
 
 impl RegisteredArmSelection<'_> {
+    pub(crate) fn configuration(
+        &self,
+        profile_directory: &Path,
+    ) -> anyhow::Result<ControllerConfigInput> {
+        let (robot, snapshot) = self.registered_remote_profile(profile_directory)?;
+        controller_config_input(
+            &robot,
+            CONTROL_GROUP_NAME,
+            JointLimitSource::Calibration,
+            Some(snapshot.path()),
+        )
+    }
+
     pub(crate) fn registered_remote_profile(
         &self,
         profile_directory: &Path,
@@ -67,10 +88,14 @@ impl RegisteredArmSelection<'_> {
 mod tests {
     use std::path::{Path, PathBuf};
 
+    use hebbian_contracts::So101Enrollment;
+    use hebbian_rua_controller_cloud::assets::install_assets;
     use hebbian_rua_server::profile::{RobotProfile, load_robot_profile_with_fragments};
     use hebbian_rua_so101::SO101_JOINT_NAMES;
 
-    use super::RegisteredArmSelection;
+    use super::enrollment::{snapshot, verify_configuration};
+    use super::{RegisteredArmSelection, paired_configuration, validate_enrollment};
+    use crate::controller_bootstrap::PublishedConfiguration;
     use hebbian_rua_so101::calibration::load_calibration;
 
     struct Registry(tempfile::TempDir);
@@ -110,6 +135,13 @@ mod tests {
                 serial: "ARM_A",
             }
         }
+
+        fn enrollment(&self) -> anyhow::Result<So101Enrollment> {
+            snapshot(
+                &"ARM_A".to_owned().try_into().unwrap(),
+                &self.0.path().join("arms/ARM_A"),
+            )
+        }
     }
 
     fn profiles() -> PathBuf {
@@ -117,6 +149,97 @@ mod tests {
             .parent()
             .unwrap()
             .join("robots")
+    }
+
+    #[test]
+    fn enrollment_refuses_partial_calibration_and_local_overrides() -> anyhow::Result<()> {
+        for name in [".calibration-pending", "motion.toml", "power.toml"] {
+            let registry = Registry::with_arm("stock");
+            std::fs::write(registry.0.path().join("arms/ARM_A").join(name), "")?;
+            assert!(registry.enrollment().is_err(), "{name}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn enrollment_requires_a_canonical_matching_setup_and_calibration() -> anyhow::Result<()> {
+        let fixture = Registry::with_arm("stock").enrollment()?;
+        validate_enrollment(&fixture, &profiles())?;
+        for setup in [
+            fixture.setup_toml.replace("ARM_A", "ARM_B"),
+            fixture
+                .setup_toml
+                .replace("shoulder_pan = 1", "shoulder_pan = 2"),
+            format!("{}# private comment", fixture.setup_toml),
+            format!("{}\n[motion]\nmax_joint_speed = 3", fixture.setup_toml),
+            " ".repeat(4097),
+        ] {
+            let invalid = So101Enrollment {
+                setup_toml: setup,
+                ..fixture.clone()
+            };
+            assert!(validate_enrollment(&invalid, &profiles()).is_err());
+        }
+        for calibration in [
+            fixture.calibration_json.replace("\"id\":1", "\"id\":6"),
+            fixture.calibration_json.replace("3071", "4096"),
+            " ".repeat(8193),
+        ] {
+            let invalid = So101Enrollment {
+                calibration_json: calibration,
+                ..fixture.clone()
+            };
+            assert!(validate_enrollment(&invalid, &profiles()).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_controller_checks_the_download_against_the_local_setup() -> anyhow::Result<()> {
+        for variant in ["stock", "soft-gripper-camera"] {
+            let arm = Registry::with_arm(variant).enrollment()?;
+            let mut config = paired_configuration(&arm, &profiles())?;
+            config.trace_directory = "/server-only/traces".into();
+            let directory = tempfile::tempdir()?;
+            let path = directory.path().join("arm.json");
+            std::fs::write(&path, serde_json::to_vec(&config)?)?;
+            let publication = PublishedConfiguration::load(
+                vec![("arm".into(), path)],
+                &[("arm".to_owned(), arm.serial.to_string())].into(),
+                true,
+            )?;
+            let assigned = &publication.manifest.control_groups[0];
+            let model = publication.model(&assigned.model_digest).unwrap();
+            let actual = install_assets(&assigned.config_json, model, directory.path())?;
+            assert_eq!(
+                actual.trace_directory,
+                hebbian_contracts::default_trace_directory()
+            );
+            verify_configuration(&arm, &actual)?;
+
+            let mut unsafe_config = actual.clone();
+            unsafe_config.guard = None;
+            assert!(verify_configuration(&arm, &unsafe_config).is_err());
+            let mut wrong_port = actual.clone();
+            wrong_port.backend.as_mut().unwrap().settings["port"] = "/dev/other".into();
+            assert!(verify_configuration(&arm, &wrong_port).is_err());
+            let mut changed = arm.clone();
+            changed.calibration_json = changed.calibration_json.replace("3071", "3000");
+            assert!(verify_configuration(&changed, &actual).is_err());
+            let description = urdf_rs::read_file(&actual.urdf)?;
+            let meshes = hebbian_rua_controller_cloud::assets::mesh_paths(&description);
+            let mesh = directory
+                .path()
+                .join("assets")
+                .join(meshes.first().unwrap());
+            let original = std::fs::read(&mesh)?;
+            std::fs::write(&mesh, "modified")?;
+            assert!(verify_configuration(&arm, &actual).is_err());
+            std::fs::write(&mesh, original)?;
+            std::fs::write(directory.path().join("assets/profiles/so101.toml"), "")?;
+            assert!(verify_configuration(&arm, &actual).is_err());
+        }
+        Ok(())
     }
 
     #[test]

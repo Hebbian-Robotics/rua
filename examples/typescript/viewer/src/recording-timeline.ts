@@ -107,8 +107,8 @@ const serverSampleSchema = z.preprocess(
       (Array.isArray(value["arms"])
         ? value["arms"].map(archivedGroupSample)
         : undefined);
-    if (!Array.isArray(groups) || !Array.isArray(value["joint_names"]))
-      return value;
+    if (!Array.isArray(groups)) return value;
+    if (!Array.isArray(value["joint_names"])) return { control_groups: groups };
     // WHY: Older state messages stored one joint list on the entire robot.
     return {
       control_groups: groups.map((sample: unknown) =>

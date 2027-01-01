@@ -1,7 +1,6 @@
-use hebbian_contracts::RobotId;
-use hebbian_rua_server::workspace_catalog::{AccountTokenStore, ViewerGrantJournal};
 mod access;
 mod catalog;
+mod enrollment;
 mod identity;
 mod live;
 mod mcp;
@@ -13,19 +12,17 @@ mod tokens;
 mod viewers;
 
 use crate::workspace_catalog::{
-    Actor, CatalogControlGroup, CatalogView, RobotIdentity, WorkspaceCatalogFactory,
-    workspace_unavailable,
+    Actor, CatalogControlGroup, CatalogView, CatalogWrite, CatalogWriteError, RobotIdentity,
+    WorkspaceCatalogFactory, workspace_unavailable,
 };
-pub(super) use catalog::Catalog;
 use identity::Provider as WorkspaceIdentityProvider;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
-use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
-use anyhow::{Context, Result};
+use crate::database::{Connection, Database as WorkspaceDatabase, PostgresDatabase};
+use anyhow::Result;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
 use axum::http::{StatusCode, header, uri::Authority};
 use axum::middleware::{self, Next};
@@ -33,21 +30,83 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use hebbian_contracts::{
-    AssignWorkspaceControlGroupRequest, ControllerDescriptor, CreateWorkspaceRequest,
-    MembershipChange, UpdateWorkspaceMemberRequest, WorkspaceAssignments, WorkspaceControlGroup,
-    WorkspaceControlGroups, WorkspaceMembership, WorkspaceMemberships, WorkspaceRole,
-    WorkspaceSummary,
+    AssignWorkspaceControlGroupRequest, AssignWorkspaceControlGroupResponse, ControllerDescriptor,
+    CreateWorkspaceRequest, CreateWorkspaceResponse, MembershipChange,
+    UpdateWorkspaceMemberRequest, WorkspaceAssignments, WorkspaceControlGroup,
+    WorkspaceControlGroups, WorkspaceMemberships,
 };
-use rusqlite::{Connection, params};
-use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use super::{Directory, participant_error};
 
+#[derive(Clone)]
+pub(super) enum OperatorAccess {
+    Loopback {
+        port: u16,
+    },
+    Network(SocketAddr),
+    Published {
+        authority: Authority,
+        origin: String,
+    },
+}
+
+impl OperatorAccess {
+    fn network(address: SocketAddr) -> Result<Self> {
+        let Some(value) = std::env::var_os("RUA_UNAUTHENTICATED_ORIGIN") else {
+            return Ok(Self::Network(address));
+        };
+        let url = reqwest::Url::parse(value.to_str().unwrap_or_default())?;
+        anyhow::ensure!(
+            matches!(url.scheme(), "http" | "https")
+                && url.host().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.path() == "/"
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "RUA_UNAUTHENTICATED_ORIGIN must be an HTTP or HTTPS origin"
+        );
+        let origin = url.origin().ascii_serialization();
+        let authority = origin
+            .parse::<axum::http::Uri>()?
+            .authority()
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("Missing public API host"))?;
+        Ok(Self::Published { authority, origin })
+    }
+
+    // INVARIANT: A browser can send matching Host and Origin for a DNS name
+    // controlled by another site. Check the host even for requests without Origin.
+    fn trusted_origin(&self, host: &Authority, peer: SocketAddr) -> Option<String> {
+        let ip = host
+            .host()
+            .trim_matches(['[', ']'])
+            .parse::<IpAddr>()
+            .ok()
+            .map(|ip| ip.to_canonical());
+        let port = host.port_u16().unwrap_or(80);
+        match self {
+            Self::Loopback { port: bound } => {
+                let local = host.host().eq_ignore_ascii_case("localhost")
+                    || ip.is_some_and(|ip| ip.is_loopback());
+                (local && port == *bound && peer.ip().to_canonical().is_loopback())
+                    .then(|| format!("http://{host}"))
+            }
+            Self::Network(bound) => {
+                let matches = ip.is_some_and(|ip| {
+                    bound.ip().is_unspecified() || ip == bound.ip().to_canonical()
+                }) || (host.host().eq_ignore_ascii_case("localhost")
+                    && peer.ip().to_canonical().is_loopback());
+                (matches && port == bound.port()).then(|| format!("http://{host}"))
+            }
+            Self::Published { authority, origin } => (authority == host).then(|| origin.clone()),
+        }
+    }
+}
+
 pub(super) enum Access {
-    // INVARIANT: Without an identity provider, only callers on this computer may
-    // connect, and each acts as the instance operator.
-    LocalOperator { address: SocketAddr },
+    Operator(OperatorAccess),
     SharedIdentity(Box<WorkspaceIdentityProvider>),
 }
 
@@ -55,97 +114,67 @@ impl Access {
     pub(super) fn from_environment(
         address: SocketAddr,
         factory: Option<crate::workspace_catalog::WorkspaceIdentityFactory>,
+        allow_unauthenticated: bool,
     ) -> Result<Self> {
-        if let Some(provider) = WorkspaceIdentityProvider::from_environment(address, factory)? {
+        if let Some(path) = std::env::var_os("RUA_WORKSPACE_OIDC_CONFIG") {
+            anyhow::ensure!(
+                !allow_unauthenticated,
+                "--allow-unauthenticated cannot be combined with RUA_WORKSPACE_OIDC_CONFIG"
+            );
+            anyhow::ensure!(
+                address.ip().to_canonical().is_loopback(),
+                "Bind the shared workspace server to loopback behind an HTTPS reverse proxy"
+            );
+            let provider = WorkspaceIdentityProvider::load(std::path::Path::new(&path), factory)?;
             return Ok(Self::SharedIdentity(Box::new(provider)));
+        }
+        if allow_unauthenticated {
+            eprintln!(
+                "WARNING: Unauthenticated network access enabled on {address}. Anyone who can reach this API can control every robot, read recordings and change workspace assignments. Restrict access to trusted clients."
+            );
+            return Ok(Self::Operator(OperatorAccess::network(address)?));
         }
         anyhow::ensure!(
             address.ip().to_canonical().is_loopback(),
-            "Without workspace identity the server accepts only this computer. Bind \
-             --http-address to a loopback address, or set RUA_WORKSPACE_OIDC_CONFIG to share it"
+            "Bind --http-address to loopback or explicitly grant all reachable clients operator access with --allow-unauthenticated"
         );
-        Ok(Self::LocalOperator { address })
+        Ok(Self::Operator(OperatorAccess::Loopback {
+            port: address.port(),
+        }))
     }
 
     fn identity(&self) -> Option<&WorkspaceIdentityProvider> {
         match self {
-            Self::LocalOperator { .. } => None,
+            Self::Operator(_) => None,
             Self::SharedIdentity(provider) => Some(provider),
         }
     }
 }
 
 pub(super) fn configured_catalog(
-    runtime: &tokio::runtime::Handle,
     access: &Access,
     factory: Option<WorkspaceCatalogFactory>,
-) -> Result<WorkspaceStores> {
-    let identity = access.identity();
-    let Some(factory) = factory else {
-        // INVARIANT: A server without a catalog extension must never activate a different authorization store.
-        match std::env::var("RUA_WORKSPACE_CATALOG").as_deref() {
-            Ok("built-in") | Err(std::env::VarError::NotPresent) => {}
-            _ => anyhow::bail!("This server launcher only supports the built-in workspace catalog"),
-        }
-        return Ok(WorkspaceStores::built_in());
-    };
-    let external = factory(runtime, identity.map(WorkspaceIdentityProvider::kind))?;
-    let tokens = external.account_tokens();
-    runtime.block_on(tokens::move_local_tokens(database(), tokens.as_ref()))?;
-    Ok(WorkspaceStores {
-        tokens,
-        viewer_grants: Some(external.viewer_grants()),
-        catalog: Catalog::external(external),
-    })
+    database: Option<WorkspaceDatabase>,
+) -> Result<WorkspaceDatabase> {
+    if let Some(factory) = factory {
+        let identity = access.identity().map(WorkspaceIdentityProvider::kind);
+        let catalog = factory(identity)?;
+        return Ok(WorkspaceDatabase::Postgres(Arc::new(
+            PostgresDatabase::Catalog(catalog),
+        )));
+    }
+    match database {
+        Some(database) => Ok(database),
+        None => WorkspaceDatabase::configured(),
+    }
 }
 
 const DEFAULT_WORKSPACE: Uuid = Uuid::from_u128(0xfaef_996c_61c5_41f2_a47c_a075_54dd_05b0);
 
-pub(super) struct WorkspaceStores {
-    catalog: Catalog,
-    tokens: Arc<dyn AccountTokenStore>,
-    // INVARIANT: None keeps viewer grants in a file beside the local database.
-    viewer_grants: Option<Arc<dyn ViewerGrantJournal>>,
-}
-
-impl WorkspaceStores {
-    pub(super) fn viewer_grants(&self) -> Option<Arc<dyn ViewerGrantJournal>> {
-        self.viewer_grants.clone()
-    }
-
-    pub(super) fn adoption(&self) -> Adoption {
-        Adoption(self.catalog.clone())
-    }
-
-    fn built_in() -> Self {
-        let database = database();
-        Self {
-            catalog: Catalog::built_in(database.clone()),
-            tokens: Arc::new(tokens::BuiltInAccountTokens(database)),
-            viewer_grants: None,
-        }
-    }
-}
-
-// WHY: Controllers start while the server runs, after the catalog has moved
-// into the workspace routes, so each start reads its old robot ID through this.
-#[derive(Clone)]
-pub(super) struct Adoption(Catalog);
-
-impl Adoption {
-    pub(super) fn existing_robot_id(&self, controller: &str) -> Result<Option<RobotId>> {
-        self.0
-            .existing_robot_id(controller)?
-            .map(|id| RobotId::try_from(id).map_err(anyhow::Error::msg))
-            .transpose()
-    }
-}
-
 #[derive(Clone)]
 struct Workspaces {
     directory: Directory,
-    tokens: Arc<dyn AccountTokenStore>,
-    catalog: Catalog,
+    catalog: Arc<WorkspaceDatabase>,
     event_sessions: Arc<session_limits::SessionLimits>,
     connection_sessions: Arc<session_limits::SessionLimits>,
     download_sessions: Arc<session_limits::SessionLimits>,
@@ -180,26 +209,22 @@ impl CatalogView {
     }
 }
 
-impl Workspaces {
-    async fn catalog(
-        &self,
-        actor: Actor,
-        controllers: &[ControllerDescriptor],
-    ) -> Result<CatalogView> {
-        self.catalog.view(actor, controllers).await
-    }
-}
-
-#[derive(Clone)]
-struct WorkspaceDatabase {
-    path: Option<PathBuf>,
-    initialized: Arc<OnceCell<()>>,
-}
-
 // INVARIANT: Shared identity requires a signed-in account session for account and
 // workspace administration; API tokens cannot use these routes.
-fn account_routes(token_issuer: tokens::TokenIssuer) -> Router<Workspaces> {
-    Router::new()
+fn account_routes(
+    token_issuer: tokens::TokenIssuer,
+    enrollment: Option<Arc<crate::run::enrollment::EnrollmentPool>>,
+) -> Router<Workspaces> {
+    let mut routes = Router::new();
+    if let Some(store) = enrollment {
+        routes = routes.route(
+            "/v1/robot-enrollments",
+            post(enrollment::enroll)
+                .layer::<_, std::convert::Infallible>(DefaultBodyLimit::max(32 * 1024))
+                .layer(Extension(store)),
+        );
+    }
+    routes
         .merge(tokens::api_routes(token_issuer))
         .route("/v1/workspaces", post(create))
         .route("/v1/workspaces/{workspace_id}/members", post(update_member))
@@ -231,24 +256,16 @@ fn robot_routes(
         ))
 }
 
-fn database() -> WorkspaceDatabase {
-    WorkspaceDatabase {
-        path: database_path(),
-        initialized: Arc::default(),
-    }
-}
-
 fn state(
     directory: Directory,
-    stores: WorkspaceStores,
+    catalog: WorkspaceDatabase,
     camera_journal: Option<Arc<hebbian_rua_server::web::SharedCameraJournal>>,
     limits: session_limits::ConcurrencyLimits,
 ) -> Workspaces {
     let limited = |limit| Arc::new(session_limits::SessionLimits::new(limit));
     Workspaces {
         directory,
-        tokens: stores.tokens,
-        catalog: stores.catalog,
+        catalog: Arc::new(catalog),
         event_sessions: limited(limits.event_streams),
         connection_sessions: limited(limits.robot_connections),
         download_sessions: limited(limits.downloads),
@@ -263,78 +280,61 @@ fn state(
 pub(super) fn routes(
     directory: Directory,
     access: Access,
-    stores: WorkspaceStores,
+    catalog: WorkspaceDatabase,
     camera_journal: Option<Arc<hebbian_rua_server::web::SharedCameraJournal>>,
     minimum: Option<semver::Version>,
+    enrollment: Option<Arc<crate::run::enrollment::EnrollmentPool>>,
 ) -> Router {
     let limits = access.identity().map_or_else(
         Default::default,
         WorkspaceIdentityProvider::concurrency_limits,
     );
-    let state = state(directory, stores, camera_journal, limits);
+    let state = state(directory, catalog, camera_journal, limits);
     match access {
-        Access::LocalOperator { address } => account_routes(tokens::TokenIssuer::Instance)
+        Access::Operator(access) => account_routes(tokens::TokenIssuer::Instance, enrollment)
             .merge(robot_routes(None, minimum))
             .merge(mcp::routes(&state, None))
             .merge(recordings::download_routes())
             .with_state(state)
             .layer(Extension(Actor::Local))
-            .route_layer(middleware::from_fn_with_state(address, local_operator)),
-        Access::SharedIdentity(provider) => routes::routes(*provider, state, minimum),
+            .route_layer(middleware::from_fn_with_state(access, operator_access)),
+        Access::SharedIdentity(provider) => routes::routes(*provider, state, minimum, enrollment),
     }
 }
 
-pub(super) fn database_path() -> Option<PathBuf> {
-    std::env::var_os("RUA_WORKSPACE_DATABASE")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("XDG_DATA_HOME")
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .or_else(|| {
-                    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
-                })
-                .map(|data| data.join("rua/workspaces.sqlite3"))
-        })
-}
-
-async fn local_operator(
-    State(address): State<SocketAddr>,
+async fn operator_access(
+    State(access): State<OperatorAccess>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request,
     next: Next,
 ) -> Response {
     let headers = request.headers();
-    let local_host = headers
+    let Some(host) = headers
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
         .and_then(|host| host.parse::<Authority>().ok())
-        .filter(|authority| {
-            authority.port_u16().unwrap_or(80) == address.port()
-                && (authority.host().eq_ignore_ascii_case("localhost")
-                    || authority
-                        .host()
-                        .trim_matches(['[', ']'])
-                        .parse::<IpAddr>()
-                        .is_ok_and(|ip| ip.to_canonical().is_loopback()))
-        });
-    let Some(host) = local_host.filter(|_| peer.ip().to_canonical().is_loopback()) else {
+        .filter(|host| !host.as_str().contains('@'))
+    else {
+        return participant_error(StatusCode::BAD_REQUEST, "A valid Host header is required");
+    };
+    let Some(expected_origin) = access.trusted_origin(&host, peer) else {
         return participant_error(
             StatusCode::FORBIDDEN,
-            "This server accepts only local loopback callers",
+            "Use the server address or its configured origin",
         );
     };
     if headers
-        .get(header::ORIGIN)
-        .is_some_and(|origin| origin.as_bytes() != format!("http://{host}").as_bytes())
+        .get_all(header::ORIGIN)
+        .iter()
+        .any(|origin| origin.as_bytes() != expected_origin.as_bytes())
         || headers
-            .get("sec-fetch-site")
-            .is_some_and(|value| value == "cross-site")
+            .get_all("sec-fetch-site")
+            .iter()
+            .any(|value| value == "cross-site")
     {
         return participant_error(
             StatusCode::FORBIDDEN,
-            "Call this server from its own local address",
+            "Call this server from its own origin",
         );
     }
     let mut response = next.run(request).await;
@@ -345,155 +345,26 @@ async fn local_operator(
     response
 }
 
-fn initialize_database(path: &FilePath) -> Result<()> {
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut database = open_database(path)?;
-    // CONSTRAINT: Local servers on one machine share this database. A deferred
-    // transaction that reads the schema and then writes fails at once when
-    // another server is migrating; an immediate one waits on the busy timeout.
-    let transaction =
-        database.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    transaction.execute_batch(
-        "CREATE TABLE IF NOT EXISTS workspaces (
-            id TEXT PRIMARY KEY NOT NULL,
-            name TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS arm_assignments (
-            arm_id TEXT PRIMARY KEY NOT NULL,
-            workspace_id TEXT NOT NULL REFERENCES workspaces(id)
-        );
-        CREATE TABLE IF NOT EXISTS workspace_memberships (
-            workspace_id TEXT NOT NULL REFERENCES workspaces(id),
-            issuer TEXT NOT NULL,
-            subject TEXT NOT NULL,
-            role TEXT NOT NULL CHECK (role IN ('admin', 'member')),
-            PRIMARY KEY (workspace_id, issuer, subject)
-        );
-        CREATE TABLE IF NOT EXISTS workspace_robots (
-            id TEXT PRIMARY KEY NOT NULL,
-            controller_id TEXT NOT NULL UNIQUE
-        );
-        CREATE TABLE IF NOT EXISTS retired_robots (
-            id TEXT PRIMARY KEY NOT NULL,
-            controller_id TEXT NOT NULL,
-            retired_unix_millis INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS robot_aliases (
-            workspace_id TEXT NOT NULL REFERENCES workspaces(id),
-            robot_id TEXT NOT NULL REFERENCES workspace_robots(id),
-            issuer TEXT NOT NULL,
-            subject TEXT NOT NULL,
-            alias TEXT NOT NULL,
-            PRIMARY KEY (workspace_id, robot_id, issuer, subject),
-            UNIQUE (workspace_id, issuer, subject, alias)
-        );
-        CREATE TABLE IF NOT EXISTS account_api_tokens (
-            id TEXT PRIMARY KEY NOT NULL,
-            issuer TEXT NOT NULL,
-            subject TEXT NOT NULL,
-            label TEXT NOT NULL,
-            digest BLOB NOT NULL UNIQUE,
-            scope TEXT NOT NULL DEFAULT 'read' CHECK (scope IN ('read', 'control')),
-            expires_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS account_api_tokens_owner
-        ON account_api_tokens (issuer, subject, expires_at);",
-    )?;
-    transaction.execute(
-        "INSERT OR IGNORE INTO workspaces (id, name) VALUES (?1, 'Default')",
-        [DEFAULT_WORKSPACE.to_string()],
-    )?;
-    transaction.commit()?;
-    Ok(())
+fn unix_seconds() -> Result<i64> {
+    Ok(i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs(),
+    )?)
 }
 
-fn open_database(path: &FilePath) -> Result<Connection> {
-    let database = Connection::open(path)?;
-    database.busy_timeout(Duration::from_secs(5))?;
-    database.pragma_update(None, "foreign_keys", true)?;
-    Ok(database)
-}
-
-async fn use_database(
+async fn read_database<T: Send + 'static>(
     database: WorkspaceDatabase,
-    operation: impl FnOnce(&Connection) -> Result<Response> + Send + 'static,
-) -> Response {
-    match run_database_operation(database, operation).await {
-        Ok(response) => response,
-        Err(error) => {
-            tracing::error!(%error, "Workspace database operation failed");
-            workspace_unavailable()
-        }
-    }
+    operation: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tokio::task::spawn_blocking(move || database.read(operation)).await?
 }
 
 async fn run_database_operation<T: Send + 'static>(
     database: WorkspaceDatabase,
     operation: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    let path = database
-        .path
-        .context("Set RUA_WORKSPACE_DATABASE to a local database path")?;
-    database
-        .initialized
-        .get_or_try_init(|| async {
-            let path = path.clone();
-            tokio::task::spawn_blocking(move || initialize_database(&path)).await?
-        })
-        .await?;
-    tokio::task::spawn_blocking(move || operation(&open_database(&path)?)).await?
-}
-
-fn read_workspaces(database: &Connection) -> Result<Vec<WorkspaceSummary>> {
-    let mut statement = database.prepare("SELECT id, name FROM workspaces ORDER BY name, id")?;
-    let workspaces = statement
-        .query_map([], |row| {
-            Ok(WorkspaceSummary {
-                id: row.get(0)?,
-                name: row.get(1)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(workspaces)
-}
-
-fn account_memberships(
-    database: &Connection,
-    actor: &Actor,
-) -> Result<BTreeMap<String, WorkspaceRole>> {
-    let (issuer, subject) = match actor {
-        Actor::Account {
-            issuer,
-            subject,
-            operator: false,
-            ..
-        }
-        | Actor::ApiToken {
-            issuer, subject, ..
-        }
-        | Actor::ConnectedApp {
-            issuer, subject, ..
-        } => (issuer, subject),
-        Actor::Local | Actor::Account { operator: true, .. } => return Ok(BTreeMap::new()),
-    };
-    let mut query = database.prepare(
-        "SELECT workspace_id, role FROM workspace_memberships WHERE issuer = ?1 AND subject = ?2",
-    )?;
-    Ok(query
-        .query_map(params![issuer, subject], |row| {
-            let role = if row.get::<_, String>(1)? == "admin" {
-                WorkspaceRole::Admin
-            } else {
-                WorkspaceRole::Member
-            };
-            Ok((row.get(0)?, role))
-        })?
-        .collect::<rusqlite::Result<_>>()?)
+    tokio::task::spawn_blocking(move || database.write(operation)).await?
 }
 
 async fn update_member(
@@ -511,7 +382,7 @@ async fn change_member(
     workspace: Uuid,
     input: UpdateWorkspaceMemberRequest,
 ) -> Response {
-    let Actor::Account { issuer, .. } = &actor else {
+    let Actor::Account { .. } = &actor else {
         return participant_error(StatusCode::FORBIDDEN, "Sign in to manage workspace members");
     };
     if input.subject.trim().is_empty() || input.subject.len() > 255 {
@@ -520,26 +391,12 @@ async fn change_member(
             "Enter a valid identity provider subject",
         );
     }
-    let issuer = issuer.clone();
     state
         .catalog
-        .change_member(actor, issuer, workspace, input)
+        .change_member_as(&actor, workspace, input)
         .await
-}
-
-fn visible_workspaces(database: &Connection, actor: &Actor) -> Result<Vec<WorkspaceMembership>> {
-    let memberships = account_memberships(database, actor)?;
-    Ok(read_workspaces(database)?
-        .into_iter()
-        .filter_map(|workspace| {
-            let role = if actor.is_operator() {
-                WorkspaceRole::Admin
-            } else {
-                *memberships.get(&workspace.id)?
-            };
-            Some(WorkspaceMembership { role, workspace })
-        })
-        .collect())
+        .map(|()| StatusCode::NO_CONTENT)
+        .into_response()
 }
 
 #[tracing::instrument(
@@ -549,7 +406,7 @@ fn visible_workspaces(database: &Connection, actor: &Actor) -> Result<Vec<Worksp
     fields(http_response_status_code = tracing::field::Empty)
 )]
 async fn list(State(state): State<Workspaces>, Extension(actor): Extension<Actor>) -> Response {
-    let response = match state.catalog(actor, &[]).await {
+    let response = match state.catalog.view(&actor, &[]).await {
         Ok(view) => Json(WorkspaceMemberships {
             workspaces: view.workspaces,
         })
@@ -565,16 +422,11 @@ async fn assignments(
     Extension(actor): Extension<Actor>,
 ) -> Response {
     let controllers = state.directory.workspace_topology();
-    let view = match state.catalog(actor, &controllers).await {
+    let view = match state.catalog.view(&actor, &controllers).await {
         Ok(view) => view,
         Err(error) => return catalog_failure(&error),
     };
-    let visible: HashSet<_> = view
-        .workspaces
-        .iter()
-        .map(|membership| membership.workspace.id.as_str())
-        .collect();
-    let control_groups = view.assigned_control_groups(|workspace| visible.contains(workspace));
+    let control_groups = view.assigned_control_groups(|_| true);
     Json(WorkspaceAssignments {
         workspaces: view.workspaces,
         control_groups,
@@ -587,59 +439,19 @@ async fn create(
     Extension(actor): Extension<Actor>,
     Json(input): Json<CreateWorkspaceRequest>,
 ) -> Response {
-    create_workspace(state, actor, input).await
-}
-
-async fn create_workspace(
-    state: Workspaces,
-    actor: Actor,
-    input: CreateWorkspaceRequest,
-) -> Response {
-    if matches!(actor, Actor::ConnectedApp { .. }) || !state.catalog.can_create(&actor) {
-        return participant_error(
-            StatusCode::FORBIDDEN,
-            "Your account cannot create a workspace",
-        );
-    }
-    let name = input.name.trim().to_owned();
-    if !(1..=80).contains(&name.chars().count()) {
-        return participant_error(
-            StatusCode::BAD_REQUEST,
-            "Enter a workspace name of 1 to 80 characters",
-        );
-    }
-    state.catalog.create_workspace(actor, name).await
-}
-
-fn read_assignments(
-    database: &Connection,
-    controllers: &[ControllerDescriptor],
-) -> Result<Vec<CatalogControlGroup>> {
-    let mut statement = database.prepare("SELECT arm_id, workspace_id FROM arm_assignments")?;
-    let assignments = statement
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?
-        .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
-    let default = DEFAULT_WORKSPACE.to_string();
-    Ok(controllers
-        .iter()
-        .flat_map(|controller| {
-            controller
-                .control_group_ids
-                .iter()
-                .map(|control_group_id| CatalogControlGroup {
-                    id: control_group_id.clone(),
-                    name: control_group_id.clone(),
-                    controller_id: controller.id.clone(),
-                    workspace_id: assignments
-                        .get(control_group_id)
-                        .unwrap_or(&default)
-                        .clone(),
-                    server_control_group: control_group_id.clone(),
-                })
+    state
+        .catalog
+        .create_workspace_as(&actor, &input.name)
+        .await
+        .map(|workspace| {
+            (
+                StatusCode::CREATED,
+                Json(CreateWorkspaceResponse {
+                    workspace_id: workspace.to_string(),
+                }),
+            )
         })
-        .collect())
+        .into_response()
 }
 
 fn catalog_failure(error: &anyhow::Error) -> Response {
@@ -653,7 +465,7 @@ async fn workspace_control_groups(
     Path(workspace_id): Path<Uuid>,
 ) -> Response {
     let controllers = state.directory.workspace_topology();
-    let view = match state.catalog(actor, &controllers).await {
+    let view = match state.catalog.view(&actor, &controllers).await {
         Ok(view) => view,
         Err(error) => return catalog_failure(&error),
     };
@@ -703,6 +515,10 @@ impl CatalogView {
     }
 }
 
+fn assignment_forbidden() -> CatalogWriteError {
+    CatalogWriteError::Forbidden("You do not have permission to assign this control group")
+}
+
 async fn assign(
     State(state): State<Workspaces>,
     Extension(actor): Extension<Actor>,
@@ -712,6 +528,8 @@ async fn assign(
     let controllers = state.directory.workspace_topology();
     state
         .catalog
-        .assign_control_group(actor, workspace, input, &controllers)
+        .assign_control_group_as(&actor, workspace, input, &controllers)
         .await
+        .map(|()| Json(AssignWorkspaceControlGroupResponse { assigned: true }))
+        .into_response()
 }

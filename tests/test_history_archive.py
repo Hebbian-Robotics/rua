@@ -173,6 +173,7 @@ def session_row(
     ended: int | None = None,
     reason: str = "server_interrupted",
     clients: tuple[str, ...] = ("agent",),
+    recording: str | None = None,
 ) -> SessionRow:
     phase = (
         {"state": "active"}
@@ -183,6 +184,7 @@ def session_row(
         "id": session_id,
         "robot_id": robot,
         "started_unix_nano": str(started),
+        "recording": recording,
         "clients": [{"label": client} for client in clients],
         "phase": phase,
     }
@@ -233,6 +235,33 @@ def session_archive(directory: Path, *rows: SessionRow, table: bool = True) -> P
             history.executemany("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?)", rows)
         history.commit()
     return directory
+
+
+@pytest.mark.parametrize("action", ["export", "merge"])
+def test_archive_keeps_a_session_recording_without_job_events(
+    tmp_path: Path, action: str
+) -> None:
+    source = session_archive(
+        tmp_path / "source",
+        session_row(ended=20, recording="demo"),
+        session_row("unrecorded", ended=20),
+    )
+    media = b"\x89MCAP0\r\ndemo\x89MCAP0\r\n"
+    (source / "demo").mkdir()
+    (source / "demo" / "recording.mcap").write_bytes(media)
+
+    archive = tmp_path / "archive"
+    if action == "export":
+        export_history(source, archive)
+    else:
+        older = session_archive(tmp_path / "older", table=False)
+        merge_history([older, source], archive)
+
+    with closing(sqlite3.connect(archive / "history.sqlite3")) as history:
+        assert history.execute(
+            "SELECT name, relative_path, size_bytes FROM history_archive_artifacts"
+        ).fetchall() == [("demo", "demo/recording.mcap", 20)]
+    assert (archive / "demo" / "recording.mcap").read_bytes() == media
 
 
 def merged_sessions(archives: list[Path], destination: Path) -> list[SessionRow]:

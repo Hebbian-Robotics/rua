@@ -16,16 +16,29 @@ by the Python examples.
 
 ## 1. Run the server with a simulated robot
 
-Start the server from the repository root:
+From the repository root, build the CLI and server. Use an interactive shell
+with job control. Each run of this block creates a fresh SQLite database.
 
 ```sh
-uv run cargo run --locked -p hebbian-rua-server -- serve --local-only-no-remote-cameras \
+cargo build --locked -p hebbian-rua-server -p hebbian-rua
+demo="$(mktemp -d)"
+token="$(openssl rand -hex 32)"
+RUA_DATABASE_URL="sqlite://$demo/rua.sqlite3" RUA_MANAGEMENT_TOKEN="$token" \
+target/debug/hebbian-rua-server serve --local-only-no-remote-cameras \
   --config examples/mujoco_sim/server.json \
-  --configuration-directory examples/mujoco_sim/configuration \
-  --work-directory /tmp/hebbian-server
+  --work-directory /tmp/hebbian-server &
 ```
 
-Start the controller in a second terminal.
+When the server prints its HTTP address, use the same shell to register
+the controller and bring the server back to the foreground.
+
+```sh
+RUA_MANAGEMENT_TOKEN="$token" RUA_API_URL=http://127.0.0.1:8792 \
+  target/debug/rua operator controllers apply main examples/mujoco_sim/configuration/controllers/main.json
+fg
+```
+
+Wait for `Start controller`, then start the controller in a second terminal.
 
 ```sh
 target/debug/hebbian-rua-server controller --connection-file /tmp/hebbian-server/controllers/main/controller.connection
@@ -57,9 +70,9 @@ This server has no recording, so the example [connects](sessions.md) with
 `--no-record`. It enables the arm, previews a target 160 mm above the table, moves
 to it, and opens the gripper after the move completes.
 
-For two arms, set `--configuration-directory` to
-[`examples/mujoco_sim/configuration-bimanual`](../examples/mujoco_sim/configuration-bimanual/controllers/main.json)
-and restart the server, controller and MuJoCo. Pass `--control-group left` or
+For two arms, repeat the setup with a fresh database, passing
+[`examples/mujoco_sim/configuration-bimanual/controllers/main.json`](../examples/mujoco_sim/configuration-bimanual/controllers/main.json)
+to `apply`. Restart the controller and MuJoCo. Pass `--control-group left` or
 `--control-group right` to `hello_robot.py` to select one.
 
 ## Run an ONNX policy
@@ -68,20 +81,18 @@ The [policy profile](../examples/mujoco_sim/profiles/policy.toml) selects the
 single-arm fixture and the [SO-101 policy adapter](so101-hardware.md#learned-policies).
 Place a compatible model at `.cache/so101-policy-assets/policy.onnx` in the
 checkout, as configured in [the policy settings](https://github.com/Hebbian-Robotics/so101/blob/main/rua/profiles/so101-policy-settings.toml).
-Supply the path to your ONNX Runtime shared library.
+Supply the path to your ONNX Runtime shared library in the server and
+controller shells.
 
 ```sh
-ORT_DYLIB_PATH=/absolute/path/to/libonnxruntime.so \
-  uv run cargo run --locked -p hebbian-rua-server -- serve --local-only-no-remote-cameras \
-  --config examples/mujoco_sim/server.json \
-  --configuration-directory examples/mujoco_sim/configuration-policy \
-  --work-directory /tmp/hebbian-server
+export ORT_DYLIB_PATH=/absolute/path/to/libonnxruntime.so
 ```
 
 Use the library for your platform, such as `libonnxruntime.dylib` on macOS.
-Set `ORT_DYLIB_PATH` for the controller too. Start the controller and MuJoCo as above. Use pose goals to exercise the
-policy adapter. The example profile supplies controller settings; you supply the
-model.
+Repeat the setup with a fresh database, passing
+[`examples/mujoco_sim/configuration-policy/controllers/main.json`](../examples/mujoco_sim/configuration-policy/controllers/main.json)
+to `apply`. Start the controller and MuJoCo as above. Use pose goals to
+exercise the policy adapter.
 
 ## Camera snapshots
 

@@ -28,6 +28,7 @@ pub enum ArchiveEntry<'a> {
 }
 
 pub struct ArchiveReceipt<'a> {
+    pub storage_id: &'a str,
     pub entry: ArchiveEntry<'a>,
     pub key: &'a str,
     pub local_path: &'a Path,
@@ -42,10 +43,16 @@ pub trait ArchiveObserver: std::fmt::Debug + Send + Sync {
 }
 
 #[derive(Debug, Clone)]
+struct ObservedGroup {
+    storage_id: Arc<str>,
+    observer: Arc<dyn ArchiveObserver>,
+}
+
+#[derive(Debug, Clone)]
 pub struct RecordingArchive {
     store: Arc<dyn ObjectStore>,
     prefix: ObjectPath,
-    observer: Option<Arc<dyn ArchiveObserver>>,
+    observed_group: Option<ObservedGroup>,
     listing: ListingCache<Recording>,
     trace_listing: ListingCache<hebbian_contracts::TraceFile>,
 }
@@ -81,7 +88,7 @@ async fn cached_listing<Entry: Clone>(
 pub struct TraceArchive {
     store: Arc<dyn ObjectStore>,
     prefix: ObjectPath,
-    observer: Option<Arc<dyn ArchiveObserver>>,
+    observed_group: Option<ObservedGroup>,
     listing: ListingCache<hebbian_contracts::TraceFile>,
 }
 
@@ -257,9 +264,11 @@ impl TraceArchive {
                 }
                 Err(error) => return Err(error.into()),
             }
-            if let Some(observer) = &self.observer {
-                observer
+            if let Some(group) = &self.observed_group {
+                group
+                    .observer
                     .stored(ArchiveReceipt {
+                        storage_id: &group.storage_id,
                         entry: ArchiveEntry::Trace {
                             id: format.id(control_group, digest),
                             control_group,
@@ -298,24 +307,60 @@ pub fn archive_read_stream(
     }))
 }
 
-impl RecordingArchive {
-    pub fn new(store: Arc<dyn ObjectStore>, namespace: &str) -> Result<Self, Error> {
-        if namespace.is_empty() || !namespace.split('/').all(valid_segment) {
+#[derive(Clone)]
+pub struct ArchiveNamespace(ObjectPath);
+
+impl ArchiveNamespace {
+    pub fn parse(namespace: &str) -> Result<Self, Error> {
+        namespace
+            .split('/')
+            .try_fold(Self(ObjectPath::ROOT), Self::join)
+    }
+
+    pub fn join(self, segment: &str) -> Result<Self, Error> {
+        if !valid_segment(segment) {
             return Err(Error::InvalidArchiveLocation);
         }
-        Ok(Self {
-            store,
-            observer: None,
-            prefix: ObjectPath::from_iter(namespace.split('/')),
-            listing: Arc::default(),
-            trace_listing: Arc::default(),
-        })
+        Ok(Self(self.0.join(segment)))
     }
 
     #[must_use]
-    pub fn with_observer(mut self, observer: Arc<dyn ArchiveObserver>) -> Self {
-        self.observer = Some(observer);
-        self
+    pub fn as_path(&self) -> &ObjectPath {
+        &self.0
+    }
+
+    pub fn open_group(
+        &self,
+        storage_id: &str,
+        store: Arc<dyn ObjectStore>,
+        observer: Option<Arc<dyn ArchiveObserver>>,
+    ) -> Result<RecordingArchive, Error> {
+        let prefix = self.clone().join(storage_id)?;
+        let observed_group = observer.map(|observer| ObservedGroup {
+            storage_id: Arc::from(storage_id),
+            observer,
+        });
+        Ok(prefix.open(store, observed_group))
+    }
+
+    fn open(
+        self,
+        store: Arc<dyn ObjectStore>,
+        observed_group: Option<ObservedGroup>,
+    ) -> RecordingArchive {
+        RecordingArchive {
+            store,
+            observed_group,
+            prefix: self.0,
+            listing: Arc::default(),
+            trace_listing: Arc::default(),
+        }
+    }
+}
+
+impl RecordingArchive {
+    pub fn new(store: Arc<dyn ObjectStore>, namespace: &str) -> Result<Self, Error> {
+        Ok(ArchiveNamespace::parse(namespace)?.open(store, None))
     }
 
     fn key(&self, name: &str) -> Result<ObjectPath, Error> {
@@ -357,12 +402,14 @@ impl RecordingArchive {
         }
         file.rewind().await?;
 
-        let mut checksum = self.observer.as_ref().map(|_| Sha256::new());
+        let mut checksum = self.observed_group.as_ref().map(|_| Sha256::new());
         upload_file(&*self.store, &key, file, bytes, checksum.as_mut()).await?;
-        if let (Some(observer), Some(checksum)) = (&self.observer, checksum) {
+        if let (Some(group), Some(checksum)) = (&self.observed_group, checksum) {
             let digest = hex::encode(checksum.finalize());
-            observer
+            group
+                .observer
                 .stored(ArchiveReceipt {
+                    storage_id: &group.storage_id,
                     entry: ArchiveEntry::Recording(name),
                     key: key.as_ref(),
                     local_path: path,
@@ -378,7 +425,7 @@ impl RecordingArchive {
     pub fn traces(&self) -> TraceArchive {
         TraceArchive {
             store: Arc::clone(&self.store),
-            observer: self.observer.clone(),
+            observed_group: self.observed_group.clone(),
             prefix: self.prefix.clone().join("traces"),
             listing: Arc::clone(&self.trace_listing),
         }

@@ -132,10 +132,17 @@ Check the exit status. Status 3 means recovery discarded data.
 
 ### Recording archives
 
-A server embedding RUA can supply an object store through the recording
-archive factory. Keep storage namespaces stable across server replacements
-and use a separate prefix for each API group. The stock server stores
-recordings locally.
+RUA stores recordings locally by default. To archive recordings and motor
+traces in an existing S3 bucket, set `RUA_RECORDING_ARCHIVE=s3://my-bucket/site`
+on the server. Use a stable prefix unique to this installation. Each path
+segment can contain letters, digits, hyphens and underscores. RUA separates
+API groups automatically.
+
+Set `AWS_DEFAULT_REGION` and use an IAM role or set `AWS_ACCESS_KEY_ID`
+and `AWS_SECRET_ACCESS_KEY`. For S3-compatible services, set
+`AWS_ENDPOINT_URL_S3` to the service endpoint. For local HTTP testing,
+also set `AWS_ALLOW_HTTP=true`. If you embed RUA, a recording archive
+factory you supply takes precedence.
 
 The server removes the local MCAP only after a confirmed upload. Failed
 uploads report an error and leave the file available. Local files remain
@@ -147,10 +154,13 @@ archive backend.
 
 ### Postgres run history
 
-To use a provisioned Postgres history schema, set `RUA_HISTORY_DATABASE_URL`
-and `RUA_HISTORY_NAMESPACE`. Use TLS, a dedicated credential and a distinct
-namespace per deployment. Each API group has separate history. Switching
-stores leaves existing SQLite history in its original file.
+Follow the [PostgreSQL setup](install-from-source.md#choose-the-server-database).
+Keep `RUA_HISTORY_NAMESPACE` stable and unique to each deployment.
+
+RUA creates the [history schema](../server-core/src/runtime/history/schema.sql)
+on startup. For a restricted login, apply the SQL file once as the owner.
+Grant the server role usage on the schema and its sequences, plus read and
+write access to the history tables.
 
 ### History retention
 
@@ -162,7 +172,8 @@ deleted. Sessions, robot records and corrections are always kept.
 ### Export history across robots
 
 The CLI in the [Python package](../hebbian_rua/client/README.md#install) exports a SQLite
-snapshot and referenced local MCAP files. Finish active recordings and
+snapshot and local MCAP files referenced by jobs or sessions, including
+sessions with no jobs. Finish active recordings and
 download archived files to their original paths first if you need their media.
 
 ```sh
@@ -177,13 +188,12 @@ deduplicates matching records and reports conflicting IDs. Queries return
 JSON lines.
 
 For jobs without a robot ID, the trace view only links events that appeared
-in the same source snapshot as the job. Older archives without source records
-count as one snapshot each. If an older tool combined several robots or you
-see `Incomplete history trace sources`, merge the original exports again.
+in the same source snapshot as the job.
 
 | Table or view | Use |
 | --- | --- |
-| `history_archive_recordings` | Paths relative to the merged directory. Missing media has a null `relative_path`. |
+| `history_archive_artifacts` | One row per copied file, with its name, relative path, size and SHA-256 digest. |
+| `history_archive_recordings` | Recording references from jobs. Missing media has a null `relative_path`. |
 | `job_submissions` | Admitting server instance and trace context |
 | `job_events` | Submissions, steps, outcomes and recording references |
 | `agent_events` | Tasks, model turns, tool results and MCP app tool calls |

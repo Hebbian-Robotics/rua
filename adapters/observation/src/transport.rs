@@ -62,12 +62,10 @@ impl Transport {
             })?;
             ensure!(count > 0, "Observation driver disconnected");
             let end = received + count;
-            if let Some(newline) = self.reply[received..end]
-                .iter()
-                .position(|byte| *byte == b'\n')
+            if let Some((_, trailing)) = self.reply[received..end].split_once(|byte| *byte == b'\n')
             {
                 ensure!(
-                    newline + 1 == count,
+                    trailing.is_empty(),
                     "Unexpected data after observation reply"
                 );
                 // WHY: Serde also accepts positional arrays for named structs.

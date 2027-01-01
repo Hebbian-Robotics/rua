@@ -9,7 +9,7 @@ use anyhow::{Context, ensure};
 use hebbian_contracts::{ConfigurationRevision, GroupConfiguration};
 use hebbian_rua_controller::control_link::Link;
 use hebbian_rua_controller::motion_authority::MotionAuthority;
-use hebbian_rua_core::runtime::{AssignmentCheck, JobRuntime};
+use hebbian_rua_core::runtime::{AssignmentCheck, JobRuntime, PostgresHistoryPool};
 use hebbian_rua_core::server_api::{self, HttpListener, HttpScope};
 use hebbian_rua_server::controller_grpc::ControllerActivation;
 use hebbian_rua_server::controller_supervisor;
@@ -20,6 +20,7 @@ use signal_hook::consts::{SIGINT, SIGTERM};
 use crate::controller_setup::ConfiguredControlGroup;
 
 mod controller;
+pub mod enrollment;
 mod fleet;
 mod groups;
 mod management;
@@ -223,6 +224,7 @@ pub(crate) struct Admission {
 }
 
 pub(crate) trait Management: Send + Sync {
+    fn enrollment(&self) -> Option<Arc<enrollment::EnrollmentPool>>;
     fn list_controllers(&self) -> anyhow::Result<hebbian_contracts::ControllerFleet>;
     fn read_controller(
         &self,
@@ -289,7 +291,6 @@ pub(crate) trait Management: Send + Sync {
         &self,
         group: &str,
         composition: &hebbian_contracts::Composition,
-        adopt: Option<&hebbian_contracts::RobotId>,
     ) -> anyhow::Result<hebbian_contracts::RobotRecord>;
     fn read_robot(
         &self,
@@ -361,7 +362,7 @@ type CurrentSession = Arc<dyn Fn() -> Option<hebbian_contracts::SessionId> + Sen
 
 #[derive(Clone)]
 struct ServerHistory {
-    pool: hebbian_rua_core::runtime::PostgresHistoryPool,
+    pool: PostgresHistoryPool,
     namespace: String,
 }
 
@@ -382,11 +383,10 @@ impl ServerHistory {
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
             "RUA_HISTORY_NAMESPACE must contain only letters, digits, or hyphens",
         );
-        let _runtime = runtime.enter();
-        Ok(Some(Self {
-            pool: hebbian_rua_core::runtime::PostgresHistoryPool::new(&database_url)?,
-            namespace,
-        }))
+        let pool = runtime
+            .block_on(PostgresHistoryPool::connect(&database_url))
+            .context("Open PostgreSQL history")?;
+        Ok(Some(Self { pool, namespace }))
     }
 }
 
@@ -536,10 +536,11 @@ impl RunningApi {
 
 pub(crate) fn run_supervised(
     source: Arc<dyn ControllerSource>,
-    http_address: &str,
+    http: &crate::commands::HttpArguments,
     capabilities: &web::MediaCapabilities,
     management: Option<Arc<dyn Management>>,
-    extensions: crate::ServerExtensions,
+    database: Option<crate::database::Database>,
+    extensions: crate::entrypoint::ServeExtensions,
 ) -> anyhow::Result<()> {
     // WHY: A gateway that states each controller's provisioned control groups can require it
     // on operator routes, so a stale fleet record cannot configure the wrong robot.
@@ -551,12 +552,12 @@ pub(crate) fn run_supervised(
         Err(error) => return Err(error).context("Read RUA_REQUIRE_CONTROLLER_MEMBERSHIP"),
     };
     let shutdown_requested = shutdown_flag()?;
-    let crate::ServerExtensions {
-        workspace_catalog,
-        workspace_identity,
-        recording_archive,
-        ..
-    } = extensions;
+    let workspace = extensions.workspace;
+    let recording_archive = match extensions.recording_archive {
+        Some(configure) => configure()?,
+        None => crate::RecordingArchiveStorage::s3_from_environment()?
+            .map(|storage| storage.into_factory(None)),
+    };
     let archive_routes = management
         .as_ref()
         .map(|_| trace_archives::trace_archive_routes(recording_archive.clone()))
@@ -566,16 +567,19 @@ pub(crate) fn run_supervised(
         .as_ref()
         .map(|store| management::controllers::routes(store, Arc::clone(&status)))
         .transpose()?;
-    let (server, controllers) = HttpListener::start(http_address, move |runtime, bound| {
+    let allow_unauthenticated = http.allow_unauthenticated;
+    let (server, controllers) = HttpListener::start(&http.http_address, move |runtime, bound| {
         let (routes, controllers) = groups::mount(
             runtime,
             bound,
             capabilities,
             management.as_ref(),
             groups::MountOptions {
+                allow_unauthenticated,
+                database,
                 require_controller_membership,
-                workspace_catalog,
-                workspace_identity,
+                workspace_catalog: workspace.storage.map(|storage| storage.catalog),
+                workspace_identity: workspace.identity,
                 recording_archive,
             },
         )?;

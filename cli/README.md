@@ -47,6 +47,9 @@ On a camera host, use `rua camera devices` and
 [`rua camera publish`](../docs/cameras.md#publish-a-camera-from-another-computer).
 Neither host needs a local server.
 
+On a self-hosted server with enrollment enabled, use
+[`rua robot add`](../docs/robot-enrollment.md) to pair a robot.
+
 Run `rua update --check` to check for updates or
 `rua update` to update immediately. Set `HEBBIAN_NO_UPDATE_CHECK=1` to
 skip automatic checks.
@@ -104,6 +107,9 @@ For self-hosting, [build the server separately](../docs/install-from-source.md).
 On Linux and macOS, `rua server start` runs `hebbian-rua-server serve` with
 the supplied options. Put the server on `PATH` or set `HEBBIAN_RUA_SERVER`
 to its absolute path. On Windows, use [WSL2](../docs/windows-wsl.md) to run the server.
+
+To use a second computer, [share the server on a private network](../docs/install-from-source.md#share-a-server-without-sign-in)
+or [configure individual accounts](../docs/install-from-source.md#enable-shared-workspace-api-access).
 
 ```sh
 rua --help

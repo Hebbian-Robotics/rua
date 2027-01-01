@@ -69,9 +69,8 @@ record. Select **Remove image** to clear the attachment.
 
 ## Next steps
 
-- Use the [TypeScript reference agent](../examples/typescript/agent/README.md)
-  from the same checkout, or follow the [Python examples](../examples/python/README.md)
-  with the server release pinned in their manifest.
+- Run the [TypeScript reference agent](../examples/typescript/agent/README.md)
+  or [Python examples](../examples/python/README.md) from the same checkout as the server.
 - [Write your own loop](write-your-own-loop.md) using the SDK.
 - [Share a session](sessions.md) and [record it](recording.md).
 - Browse the [examples](../examples/README.md) and [documentation index](README.md).

@@ -18,6 +18,7 @@ use hebbian_contracts::ControlGroupMode;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
+pub(super) use tls::wait_for_http_address;
 
 fn local_controller(directory: &Path, name: &str) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"));
@@ -111,6 +112,178 @@ async fn connect_client(client: &hebbian_rua::RuaClient) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn empty_server_command(directory: &Path) -> tokio::process::Command {
+    empty_server_on(directory, "127.0.0.1:0")
+}
+
+fn empty_server_on(directory: &Path, address: &str) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"));
+    command
+        .current_dir(directory)
+        .env_clear()
+        .env("HOME", directory)
+        .env(
+            "HEBBIAN_PROFILE_DIRECTORY",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../robots"),
+        )
+        .env(
+            "RUA_DATABASE_URL",
+            controller_records::database_url(&directory.join("rua.sqlite3")),
+        )
+        .args([
+            "serve",
+            "--http-address",
+            address,
+            "--local-only-no-remote-cameras",
+        ])
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    command
+}
+
+#[tokio::test]
+async fn network_operator_access_requires_opt_in_and_cannot_override_identity() -> anyhow::Result<()>
+{
+    let directory = tempfile::tempdir()?;
+    let mut network = empty_server_on(directory.path(), "0.0.0.0:0");
+    let mut conflicting = empty_server_command(directory.path());
+    conflicting
+        .arg("--allow-unauthenticated")
+        .env("RUA_WORKSPACE_OIDC_CONFIG", "identity.json");
+    for command in [&mut network, &mut conflicting] {
+        let output = tokio::time::timeout(Duration::from_secs(5), command.output()).await??;
+        assert!(!output.status.success());
+        assert!(String::from_utf8(output.stderr)?.contains("--allow-unauthenticated"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn network_operator_can_manage_workspaces_but_cannot_bypass_fleet_or_browser_checks()
+-> anyhow::Result<()> {
+    use reqwest::StatusCode;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()?;
+    for (network_access, published) in [(false, false), (true, false), (true, true)] {
+        let directory = tempfile::tempdir()?;
+        let mut command = empty_server_command(directory.path());
+        let token = uuid::Uuid::new_v4().to_string();
+        command.env("RUA_MANAGEMENT_TOKEN", &token);
+        command.env_remove("RUA_UNAUTHENTICATED_ORIGIN");
+        if network_access {
+            command.arg("--allow-unauthenticated");
+        }
+        if published {
+            command.env("RUA_UNAUTHENTICATED_ORIGIN", "https://robots.example.test");
+        }
+        let mut server = command.spawn()?;
+        let mut output = BufReader::new(server.stderr.take().unwrap()).lines();
+        let root = wait_for_http_address(&mut output).await?;
+        let create = || {
+            let request = client
+                .post(format!("{root}/v1/workspaces"))
+                .json(&serde_json::json!({"name":"Lab"}));
+            if published || !network_access {
+                request.header("Host", "robots.example.test")
+            } else {
+                request
+            }
+        };
+        let response = create().send().await?;
+        if network_access {
+            assert_eq!(response.status(), StatusCode::CREATED);
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            for denied in [
+                client
+                    .get(format!("{root}/v1/workspaces"))
+                    .header("Host", "unconfigured.example.test"),
+                client
+                    .get(format!("{root}/v1/workspaces"))
+                    .header("Host", "unconfigured.example.test")
+                    .header("Origin", "https://unconfigured.example.test"),
+                create().header("Origin", "http://robots.example.test"),
+                create().header("Origin", "https://untrusted.example.test"),
+                create().header("Sec-Fetch-Site", "cross-site"),
+            ] {
+                assert_eq!(denied.send().await?.status(), StatusCode::FORBIDDEN);
+            }
+            let fleet = || client.get(format!("{root}/v1/fleet/controllers"));
+            assert_eq!(fleet().send().await?.status(), StatusCode::UNAUTHORIZED);
+            fleet()
+                .bearer_auth(&token)
+                .send()
+                .await?
+                .error_for_status()?;
+        } else {
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        }
+        server.kill().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_recording_archive_stops_an_empty_server_at_startup() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut command = empty_server_command(directory.path());
+    command.env("RUA_RECORDING_ARCHIVE", "s3://bucket/site/../other");
+    let output = tokio::time::timeout(Duration::from_secs(5), command.output()).await??;
+    assert!(!output.status.success());
+    assert!(String::from_utf8(output.stderr)?.contains("RUA_RECORDING_ARCHIVE"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn server_reads_a_recording_from_the_configured_s3_archive() -> anyhow::Result<()> {
+    use axum::http::header;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let bucket = axum::Router::new().route(
+        "/bucket/site/groups/retired/recordings/take/recording.mcap",
+        axum::routing::get(|| async {
+            (
+                [
+                    (header::LAST_MODIFIED, "Wed, 21 Oct 2015 07:28:00 GMT"),
+                    (header::ETAG, r#""take""#),
+                ],
+                "original recording",
+            )
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}", listener.local_addr()?);
+    let storage = tokio::spawn(axum::serve(listener, bucket).into_future());
+    let directory = tempfile::tempdir()?;
+    let token = uuid::Uuid::new_v4().to_string();
+    let mut server = empty_server_command(directory.path())
+        .env("RUA_MANAGEMENT_TOKEN", &token)
+        .env("RUA_HISTORY_NAMESPACE", "staging")
+        .env("RUA_RECORDING_ARCHIVE", "s3://bucket/site")
+        .env("AWS_ENDPOINT_URL_S3", endpoint)
+        .env("AWS_ALLOW_HTTP", "true")
+        .env("AWS_ACCESS_KEY_ID", "test")
+        .env("AWS_SECRET_ACCESS_KEY", "test")
+        .spawn()?;
+    let mut output = BufReader::new(server.stderr.take().unwrap()).lines();
+    let root = tls::wait_for_http_address(&mut output).await?;
+    let recording = reqwest::Client::new()
+        .get(format!(
+            "{root}/internal/recording-archives/staging/retired/take"
+        ))
+        .bearer_auth(token)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(recording.bytes().await?, "original recording");
+    server.kill().await?;
+    storage.abort();
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_empty_server_serves_health_and_respects_inventory_access() -> anyhow::Result<()> {
     use reqwest::StatusCode;
@@ -122,25 +295,7 @@ async fn an_empty_server_serves_health_and_respects_inventory_access() -> anyhow
         .build()?;
     for managed in [false, true] {
         let directory = tempfile::tempdir()?;
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"));
-        command
-            .current_dir(directory.path())
-            .env_clear()
-            .env("HOME", directory.path())
-            .env(
-                "HEBBIAN_PROFILE_DIRECTORY",
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../robots"),
-            )
-            .args([
-                "serve",
-                "--configuration-directory",
-                "configurations",
-                "--http-address",
-                "127.0.0.1:0",
-                "--local-only-no-remote-cameras",
-            ])
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true);
+        let mut command = empty_server_command(directory.path());
         if managed {
             command
                 .env("RUA_MANAGEMENT_TOKEN", uuid::Uuid::new_v4().to_string())
@@ -148,7 +303,7 @@ async fn an_empty_server_serves_health_and_respects_inventory_access() -> anyhow
         }
         let mut server = command.spawn()?;
         let mut output = BufReader::new(server.stderr.take().unwrap()).lines();
-        let root = tls::wait_for_http_address(&mut output).await?;
+        let root = wait_for_http_address(&mut output).await?;
         let health = client
             .get(format!("{root}/health"))
             .send()
@@ -179,9 +334,9 @@ async fn local_workspace_assignments_survive_server_restart() -> anyhow::Result<
 
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let directory = tempfile::tempdir()?;
-    let config = directory.path().join("configuration");
+    let database_path = directory.path().join("rua.sqlite3");
     controller_records::write(
-        &config,
+        &database_path,
         &json!({"main": {"deployment": {"mode": "stand_in"},
             "control_groups": {"left": controller_records::simulated_control_group(None)}}}),
     )?;
@@ -189,15 +344,12 @@ async fn local_workspace_assignments_survive_server_restart() -> anyhow::Result<
         .timeout(Duration::from_secs(5))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
-    let database = directory.path().join("workspaces.sqlite3");
     let mut workspace = None;
     for _ in 0..2 {
         let runtime = tempfile::tempdir()?;
-        let mut server = server_command(&checkout, runtime.path(), &config)
-            .env("RUA_WORKSPACE_DATABASE", &database)
-            .spawn()?;
+        let mut server = server_command(&checkout, runtime.path(), &database_path).spawn()?;
         let mut output = BufReader::new(server.stderr.take().unwrap()).lines();
-        let root = tls::wait_for_http_address(&mut output).await?;
+        let root = wait_for_http_address(&mut output).await?;
         let workspaces_url = format!("{root}/v1/workspaces");
         let read = |url: String| {
             let client = &client;
@@ -279,14 +431,14 @@ async fn shared_workspaces_use_verified_membership_and_hide_the_arm_runtime() ->
 
     let directory = tempfile::tempdir()?;
     let issuer = workspace_test_identity().await?;
-    let config = directory.path().join("configuration");
+    let database_path = directory.path().join("rua.sqlite3");
     let identity_config = directory.path().join("oidc.json");
     let control_group = |offset: f64| {
         json!({"source": "profile", "profile": "so101-sim-only-no-real-arm", "profile_control_group": "arm",
             "base_pose": {"position_meters": [0.0, offset, 0.0], "yaw_radians": 0.0}})
     };
     controller_records::write(
-        &config,
+        &database_path,
         &json!({"main": {"deployment": {"mode": "stand_in"},
             "control_groups": {"left": control_group(0.2), "right": control_group(-0.2)}}}),
     )?;
@@ -305,16 +457,12 @@ async fn shared_workspaces_use_verified_membership_and_hide_the_arm_runtime() ->
         }))?,
     )?;
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut server = server_command(&checkout, directory.path(), &config)
-        .env(
-            "RUA_WORKSPACE_DATABASE",
-            directory.path().join("workspaces.sqlite3"),
-        )
+    let mut server = server_command(&checkout, directory.path(), &database_path)
         .env("RUA_WORKSPACE_OIDC_CONFIG", &identity_config)
         .env("RUA_WORKSPACE_INTROSPECTION_SECRET", "fixture-secret")
         .spawn()?;
     let mut output = BufReader::new(server.stderr.take().unwrap()).lines();
-    let root = tls::wait_for_http_address(&mut output).await?;
+    let root = wait_for_http_address(&mut output).await?;
     run_controller_service(directory.path(), "main");
     let client = reqwest::Client::builder()
         .default_headers(reqwest::header::HeaderMap::from_iter([(
@@ -613,7 +761,7 @@ async fn workspace_test_identity() -> anyhow::Result<String> {
 fn check_setup_projects_the_assignment_without_launch_files_or_credentials() -> anyhow::Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let directory = tempfile::tempdir()?;
-    let source = directory.path().join("configuration");
+    let database_path = directory.path().join("rua.sqlite3");
     let control_group = |offset: f64| {
         serde_json::json!({
             "source":"profile", "profile":"so101-sim-only-no-real-arm", "profile_control_group":"arm",
@@ -621,7 +769,7 @@ fn check_setup_projects_the_assignment_without_launch_files_or_credentials() -> 
         })
     };
     controller_records::write(
-        &source,
+        &database_path,
         &serde_json::json!({"pair":{
             "control_groups":{"left":control_group(0.2),"right":control_group(-0.2)},
             "deployment":{"mode":"stand_in"},
@@ -633,8 +781,10 @@ fn check_setup_projects_the_assignment_without_launch_files_or_credentials() -> 
         .env_remove("RUA_CHECK_SETUP_UNSET_CREDENTIAL")
         .args(["check-setup", "--profile-directory"])
         .arg(root.join("robots"))
-        .arg("--configuration-directory")
-        .arg(&source)
+        .env(
+            "RUA_DATABASE_URL",
+            controller_records::database_url(&database_path),
+        )
         .args([
             "--work-directory",
             "work",
@@ -658,6 +808,15 @@ fn check_setup_projects_the_assignment_without_launch_files_or_credentials() -> 
     Ok(())
 }
 
+fn rotary_joint_database(directory: &Path, example: &Path) -> anyhow::Result<PathBuf> {
+    let controller: serde_json::Value = serde_json::from_slice(&std::fs::read(
+        example.join("configuration/controllers/main.json"),
+    )?)?;
+    let database = directory.join("rua.sqlite3");
+    controller_records::write(&database, &serde_json::json!({"main": controller}))?;
+    Ok(database)
+}
+
 #[tokio::test]
 async fn local_server_waits_for_an_independent_controller() -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -666,13 +825,15 @@ async fn local_server_waits_for_an_independent_controller() -> anyhow::Result<()
     let temporary = tempfile::tempdir()?;
     let directory = temporary.path();
     let example = root.join("examples/rotary_joint");
-    let mut server = server_command(&root, Path::new("."), &example.join("configuration"))
+    let database = rotary_joint_database(directory, &example)?;
+    // WHY: A controller started elsewhere must resolve the server's relative work paths.
+    let mut server = server_command(&root, Path::new("."), &database)
         .current_dir(directory)
         .arg("--config")
         .arg(example.join("server.json"))
         .spawn()?;
     let mut output = BufReader::new(server.stderr.take().unwrap()).lines();
-    let address = tls::wait_for_http_address(&mut output).await?;
+    let address = wait_for_http_address(&mut output).await?;
     let api = hebbian_rua::RuaApi::open(&address, None)?;
     let connection = directory.join("work/controllers/main/controller.connection");
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -1015,7 +1176,7 @@ fn launch_grouped_server(
     root: &Path,
     directory: &Path,
 ) -> Result<tokio::process::Child, Box<dyn std::error::Error>> {
-    let configuration = directory.join("configuration");
+    let database_path = directory.join("rua.sqlite3");
     std::fs::write(
         directory.join("right.toml"),
         "extends = \"so101-sim-only-no-real-arm\"\n[control]\nfrequency_hertz = 25\n",
@@ -1025,7 +1186,7 @@ fn launch_grouped_server(
         serde_json::to_vec(&serde_json::json!({}))?,
     )?;
     controller_records::write(
-        &configuration,
+        &database_path,
         &serde_json::json!({
             "stand_in": {"deployment": {"mode": "stand_in"},
                 "control_groups": {"left": controller_records::simulated_control_group(None)},
@@ -1035,7 +1196,7 @@ fn launch_grouped_server(
                 "media_address": format!("127.0.0.1:{}", free_loopback_port()?)}
         }),
     )?;
-    Ok(server_command(root, directory, &configuration)
+    Ok(server_command(root, directory, &database_path)
         .arg("--config")
         .arg(directory.join("server.json"))
         .spawn()?)
@@ -1044,9 +1205,9 @@ fn launch_grouped_server(
 pub(super) fn server_command(
     root: &Path,
     directory: &Path,
-    configuration_directory: &Path,
+    database_path: &Path,
 ) -> tokio::process::Command {
-    let mut server = server_command_with_media(root, directory, configuration_directory);
+    let mut server = server_command_with_media(root, directory, database_path);
     server.arg("--local-only-no-remote-cameras");
     server
 }
@@ -1054,27 +1215,23 @@ pub(super) fn server_command(
 pub(super) fn server_command_with_media(
     root: &Path,
     directory: &Path,
-    configuration_directory: &Path,
+    database_path: &Path,
 ) -> tokio::process::Command {
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"));
     server
         .current_dir(root)
         .args(["serve", "--profile-directory"])
         .arg(root.join("robots"))
-        .arg("--configuration-directory")
-        .arg(configuration_directory)
+        .env(
+            "RUA_DATABASE_URL",
+            controller_records::database_url(database_path),
+        )
         .arg("--work-directory")
         .arg(directory.join("work"))
         .arg("--trace-directory")
         .arg(directory.join("traces"))
         .arg("--recordings-directory")
         .arg(directory.join("recordings"))
-        // WHY: Servers on one machine share the workspace catalog by default, and
-        // parallel tests reuse controller names.
-        .env(
-            "RUA_WORKSPACE_DATABASE",
-            directory.join("workspaces.sqlite3"),
-        )
         .args([
             "--http-address",
             "127.0.0.1:0",
@@ -1277,7 +1434,8 @@ async fn a_rotary_joint_moves_and_returns_home_without_a_tool()
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let temporary = tempfile::tempdir()?;
     let example = root.join("examples/rotary_joint");
-    let mut server = server_command(root, temporary.path(), &example.join("configuration"))
+    let database = rotary_joint_database(temporary.path(), &example)?;
+    let mut server = server_command(root, temporary.path(), &database)
         .arg("--config")
         .arg(example.join("server.json"))
         .spawn()?;
@@ -1442,13 +1600,13 @@ async fn start_robot_lab(
     use tokio::io::{AsyncBufReadExt, BufReader};
 
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let configuration = directory.path().join("configuration");
+    let database_path = directory.path().join("rua.sqlite3");
     let simulated = |offset: f64| {
         json!({"source": "profile", "profile": "so101-sim-only-no-real-arm", "profile_control_group": "arm",
         "base_pose": {"position_meters":[0.0,offset,0.0], "yaw_radians":0.0}})
     };
     controller_records::write(
-        &configuration,
+        &database_path,
         &json!({
             "pair":{"control_groups":{"left":simulated(0.2),"right":simulated(-0.2)},"deployment":{"mode":"stand_in"},
                 "media_address":format!("127.0.0.1:{}", free_loopback_port()?)},
@@ -1456,14 +1614,9 @@ async fn start_robot_lab(
                 "media_address":format!("127.0.0.1:{}", free_loopback_port()?)}
         }),
     )?;
-    let mut server = server_command(&checkout, directory.path(), &configuration)
-        .env(
-            "RUA_WORKSPACE_DATABASE",
-            directory.path().join("catalog.sqlite3"),
-        )
-        .spawn()?;
+    let mut server = server_command(&checkout, directory.path(), &database_path).spawn()?;
     let mut output = BufReader::new(server.stderr.take().unwrap()).lines();
-    let origin = tls::wait_for_http_address(&mut output).await?;
+    let origin = wait_for_http_address(&mut output).await?;
     run_controller_service(directory.path(), "pair");
     run_controller_service(directory.path(), "solo");
     Ok((server, origin))

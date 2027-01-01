@@ -38,7 +38,7 @@ impl ServerSentEventDecoder {
         {
             let line_end = self.consumed_bytes + line_length;
             let line = std::str::from_utf8(&self.buffer[self.consumed_bytes..line_end])?;
-            let line = line.strip_suffix('\r').unwrap_or(line);
+            let line = line.trim_suffix('\r');
             self.consumed_bytes = line_end + 1;
             if line.is_empty() {
                 let kind = std::mem::take(&mut self.kind);
@@ -51,7 +51,7 @@ impl ServerSentEventDecoder {
                 }
             } else if !line.starts_with(':') {
                 let (field, value) = line.split_once(':').unwrap_or((line, ""));
-                let value = value.strip_prefix(' ').unwrap_or(value);
+                let value = value.trim_prefix(' ');
                 match field {
                     "event" => value.clone_into(&mut self.kind),
                     "id" if !value.contains('\0') => self.identifier = Some(value.to_owned()),

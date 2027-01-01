@@ -2,7 +2,7 @@
 name = "hebbian-rua"
 description = "Build robot-use agents with your own model and loop"
 readme = "README.md"
-version = "0.3.1"
+version = "0.3.2"
 requires-python = ">=3.12"
 license = "MIT"
 license-files = [
@@ -12,9 +12,9 @@ authors = [
     { name = "Hebbian Robotics" },
 ]
 dependencies = [
-    "opentelemetry-api>=1.39",
-    "pydantic>=2.11",
-    "python-dotenv>=1.2.4",
+    "opentelemetry-api>=1.46.2",
+    "pydantic>=2.14.4",
+    "python-dotenv>=1.2.5",
 ]
 
 [project.urls]
@@ -23,20 +23,20 @@ Documentation = "https://github.com/Hebbian-Robotics/rua#readme"
 
 [project.optional-dependencies]
 openai = [
-    "openai>=3.49.0",
+    "openai>=3.76.1",
 ]
 anthropic = [
-    "anthropic>=2.8.0",
+    "anthropic>=2.25.0",
 ]
 gemini = [
-    "google-genai>=3.1.0",
+    "google-genai>=3.12.0",
 ]
 
 [project.scripts]
 rua = "hebbian_rua.cli:main"
 
 [build-system]
-requires = ["maturin>=1.12,<2"]
+requires = ["maturin>=1.17.1,<2"]
 build-backend = "maturin"
 
 [tool.maturin]
@@ -186,22 +186,22 @@ forbidden_modules = [
 
 [dependency-groups]
 dev = [
-    "httpx2>=2.16.0",
+    "httpx2>=2.18.3",
     "rua-dev",
-    "openai>=3.49.0",
-    "anthropic>=2.8.0",
-    "google-genai>=3.1.0",
-    "datamodel-code-generator>=0.89.0",
-    "mujoco>=3.17.0",
-    "pillow>=12.3.0",
-    "import-linter>=2.15",
-    "numpy>=2",
+    "openai>=3.76.1",
+    "anthropic>=2.25.0",
+    "google-genai>=3.12.0",
+    "datamodel-code-generator>=0.118.0",
+    "mujoco>=4.2.0",
+    "pillow>=13.0.0",
+    "import-linter>=2.18",
+    "numpy>=2.5.5",
     "pytest>=9.2.0",
-    "opentelemetry-api>=1.39",
-    "opentelemetry-sdk>=1.39",
-    "opentelemetry-exporter-otlp-proto-http>=1.39",
-    "ruff",
-    "ty",
+    "opentelemetry-api>=1.46.2",
+    "opentelemetry-sdk>=1.46.2",
+    "opentelemetry-exporter-otlp-proto-http>=1.46.2",
+    "ruff>=0.17.8",
+    "ty>=1.5.0",
     "psutil>=7.2.2",
-    "pytest-xdist>=3.8",
+    "pytest-xdist>=3.9.0",
 ]

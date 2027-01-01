@@ -5,10 +5,6 @@ import type { Response } from "openai/resources/responses/responses";
 import { expect, test, vi } from "vitest";
 import { claudeTurn, claudeUsage } from "../src/providers/claude.js";
 import {
-  GeminiInteractionError,
-  OpenAIResponseError,
-} from "../src/providers/errors.js";
-import {
   type GeminiInteraction,
   geminiTurn,
   geminiUsage,
@@ -59,25 +55,30 @@ test("Claude input tokens include cache reads and writes", () => {
   expect(claudeUsage(bare).inputTokens).toBe(1);
 });
 
-test("a Claude reply becomes tool calls and thinking summaries, and a refusal has none", () => {
-  const turn = claudeTurn(
-    claudeMessage({
-      content: [
-        { type: "thinking", thinking: "plan it", signature: "s" },
-        { type: "thinking", thinking: "", signature: "s" },
-        { type: "text", text: "ok" },
-        { type: "tool_use", id: "t1", name: "stop", input: {} },
-      ],
-    }),
-  );
-  expect(turn).toMatchObject({
+test("Claude returns tool calls and thinking summaries only for valid turns", () => {
+  const message = claudeMessage({
+    content: [
+      { type: "thinking", thinking: "plan it", signature: "s" },
+      { type: "thinking", thinking: "", signature: "s" },
+      { type: "text", text: "ok" },
+      { type: "tool_use", id: "t1", name: "stop", input: {} },
+    ],
+  });
+  expect(claudeTurn(message)).toMatchObject({
     kind: "turn",
     toolCalls: [{ id: "t1", name: "stop", arguments: {} }],
     reasoningSummaries: ["plan it"],
   });
-  expect(claudeTurn(claudeMessage({ stop_reason: "refusal" })).kind).toBe(
+  expect(claudeTurn({ ...message, stop_reason: "refusal" }).kind).toBe(
     "refusal",
   );
+  expect(
+    claudeTurn({ ...message, stop_reason: "schema_enforcement_failed" }),
+  ).toEqual({
+    kind: "failed",
+    message: "Claude response failed schema enforcement",
+    usage: expect.objectContaining({ inputTokens: 18, outputTokens: 7 }),
+  });
 });
 
 function openaiResponse(overrides: Record<string, unknown>): Response {
@@ -164,7 +165,7 @@ test("a Gemini Priority turn with no available tier rate is unpriced", async () 
   }
 });
 
-test("an OpenAI response becomes calls, summaries or a refusal; a failed one throws", () => {
+test("OpenAI returns tool calls only for usable responses and preserves incomplete usage", () => {
   const turn = openaiTurn(
     openaiResponse({
       output: [
@@ -196,14 +197,26 @@ test("an OpenAI response becomes calls, summaries or a refusal; a failed one thr
     ],
   });
   expect(openaiTurn(refusal).kind).toBe("refusal");
-  expect(() =>
+  expect(
     openaiTurn(
       openaiResponse({
         status: "incomplete",
+        output: [
+          {
+            type: "function_call",
+            call_id: "c1",
+            name: "stop",
+            arguments: "{}",
+          },
+        ],
         incomplete_details: { reason: "max_output_tokens" },
       }),
     ),
-  ).toThrow(OpenAIResponseError);
+  ).toEqual({
+    kind: "failed",
+    message: expect.stringContaining("max_output_tokens"),
+    usage: expect.objectContaining({ inputTokens: 100, outputTokens: 30 }),
+  });
 });
 
 test("Gemini output tokens add the thought tokens, which are the reasoning tokens", () => {
@@ -237,9 +250,11 @@ test("Gemini output tokens add the thought tokens, which are the reasoning token
     toolCalls: [{ id: "g1", name: "stop", arguments: {} }],
     reasoningSummaries: ["hmm"],
   });
-  expect(() => geminiTurn("m", { id: "i2", status: "failed" })).toThrow(
-    GeminiInteractionError,
-  );
+  expect(geminiTurn("m", { ...interaction, status: "failed" })).toEqual({
+    kind: "failed",
+    message: expect.stringContaining("Gemini interaction failed: failed"),
+    usage: expect.objectContaining({ inputTokens: 50, outputTokens: 15 }),
+  });
 });
 
 test.each(["completed", "poll error", "aborted"] as const)(

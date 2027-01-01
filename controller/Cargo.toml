@@ -1,8 +1,7 @@
 [package]
 name = "hebbian-rua-controller"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
-rust-version.workspace = true
 authors = ["Hebbian Robotics"]
 license = "MIT"
 description = "Portable robot controller and host-side controller support."
@@ -22,7 +21,7 @@ host = [
 [dependencies]
 tracing.workspace = true
 mcap = { version = "=0.26.0", default-features = false }
-hebbian-so101-policy = { git = "https://github.com/Hebbian-Robotics/so101", rev = "e960c0bfa8aaf79e379afa0d7ce43bb849713db5", optional = true }
+hebbian-so101-policy = { git = "https://github.com/Hebbian-Robotics/so101", rev = "b3b5d7bc82def838e6a2f768dbea971a6147cdd0", optional = true }
 hebbian-robot-geometry = { path = "../robot-geometry" }
 hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts", default-features = false }
 anyhow = "1.0.105"
@@ -31,13 +30,13 @@ libc = "0.2"
 nix = { optional = true, version = "0.32", features = ["fs", "process", "signal"] }
 nalgebra = "0.35.0"
 portable-atomic = "1.15.0"
-rsruckig = "3.3.0"
+rsruckig = "3.3.1"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 # WHY: Motion targets must retain their exact joint-limit values across JSON boundaries.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 uuid = { optional = true, version = "1", features = ["v4"] }
-tokio = { version = "1.54.1", optional = true, features = ["rt-multi-thread", "net", "fs", "sync", "io-util", "time", "macros"] }
+tokio = { version = "1.55.1", optional = true, features = ["rt-multi-thread", "net", "fs", "sync", "io-util", "time", "macros"] }
 
 tempfile = { version = "3", optional = true }
 

@@ -1649,7 +1649,7 @@ class UnavailableProjection(BaseModel):
     reason: str
 
 
-class ProvisionedControlGroup1(BaseModel):
+class ProvisionedControlGroup2(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -1671,7 +1671,7 @@ class ProvisionedControlGroup1(BaseModel):
     source: Literal["registered"] = "registered"
 
 
-class ProvisionedControlGroup2(BaseModel):
+class ProvisionedControlGroup3(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -2111,6 +2111,16 @@ class RobotDescription(BaseModel):
     control_groups: dict[str, RobotControlGroupCapabilities]
 
 
+class RobotEnrollment(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    endpoint: str
+    name: str
+    pairing_code: UUID
+
+
 class RobotReadiness(StrEnum):
     offline = "offline"
     maintenance = "maintenance"
@@ -2411,6 +2421,22 @@ class SharedPart3(BaseModel):
         ),
     ]
     kind: Literal["camera"] = "camera"
+
+
+class So101Enrollment(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    calibration_json: Annotated[str, Field(max_length=8192)]
+    serial: Annotated[
+        str,
+        Field(
+            description="The serial of an arm's USB controller board. A replaced board is a new arm.",
+            pattern="^[A-Za-z0-9_-]{1,64}$",
+        ),
+    ]
+    setup_toml: Annotated[str, Field(max_length=4096)]
 
 
 class SpanStatusCode(StrEnum):
@@ -2778,52 +2804,6 @@ class Composition(BaseModel):
         HostIdentity1 | HostIdentity2 | HostIdentity3 | HostIdentity4,
         Field(description="The computer a robot's controller runs on."),
     ]
-
-
-class ControllerProvisioning(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    camera_publish_issuer: CameraPublishIssuer = CameraPublishIssuer.require_gateway
-    cameras: Annotated[
-        dict[str, str] | None, Field(description="Network camera URLs by camera name.")
-    ] = None
-    control_groups: dict[str, ProvisionedControlGroup1 | ProvisionedControlGroup2]
-    deployment: Annotated[
-        ControllerDeploymentMode1
-        | ControllerDeploymentMode2
-        | ControllerDeploymentMode3
-        | ControllerDeploymentMode4,
-        Field(description="Where a controller's motor loop runs."),
-    ]
-    media_address: str | None = None
-    storage_id: Annotated[
-        str | None,
-        Field(
-            description="Keeps the robot's stored data when the controller is renamed."
-        ),
-    ] = None
-    usb_cameras: Annotated[
-        dict[str, str] | None, Field(description="USB camera devices by camera name.")
-    ] = None
-
-
-class ControllerProvisioningRevision(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    controller: str
-    provisioning: ControllerProvisioning
-    retired_unix_millis: Annotated[
-        int | None,
-        Field(
-            description="Set once the controller is retired. A retired controller never runs again.",
-            ge=0,
-        ),
-    ] = None
-    revision: Annotated[int, Field(ge=0)]
 
 
 class State(Sample):
@@ -3195,20 +3175,13 @@ class ProjectedPoseOutcome(BaseModel):
     ]
 
 
-class ProvisionedControllerStatus(BaseModel):
+class ProvisionedControlGroup1(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    record: ControllerProvisioningRevision
-    run: Annotated[
-        ControllerRunState1
-        | ControllerRunState2
-        | ControllerRunState3
-        | ControllerRunState4
-        | ControllerRunState5,
-        Field(description="What the server is doing with a provisioned controller."),
-    ]
+    arm: So101Enrollment
+    source: Literal["paired_so101"] = "paired_so101"
 
 
 class RecordedRobotCorrection(BaseModel):
@@ -3371,6 +3344,27 @@ class RobotControlGroup(BaseModel):
     mode: ControlGroupMode | None = None
     name: str
     role: str
+
+
+class RobotEnrollmentRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    name: str
+    request_id: Annotated[
+        UUID,
+        Field(
+            description="Private random ID for retrying this request from the same account."
+        ),
+    ]
+    so101: Annotated[
+        So101Enrollment | None,
+        Field(
+            description="Only accepted on a listener explicitly configured for physical SO-101 arms."
+        ),
+    ] = None
+    workspace_id: UUID | None = None
 
 
 class RobotRecord(BaseModel):
@@ -3920,13 +3914,53 @@ class ControlGroupState(BaseModel):
     ]
 
 
-class ControllerFleetStatus(BaseModel):
+class ControllerProvisioning(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    controllers: list[ProvisionedControllerStatus]
-    generation: Annotated[int, Field(ge=0)]
+    camera_publish_issuer: CameraPublishIssuer = CameraPublishIssuer.require_gateway
+    cameras: Annotated[
+        dict[str, str] | None, Field(description="Network camera URLs by camera name.")
+    ] = None
+    control_groups: dict[
+        str,
+        ProvisionedControlGroup1 | ProvisionedControlGroup2 | ProvisionedControlGroup3,
+    ]
+    deployment: Annotated[
+        ControllerDeploymentMode1
+        | ControllerDeploymentMode2
+        | ControllerDeploymentMode3
+        | ControllerDeploymentMode4,
+        Field(description="Where a controller's motor loop runs."),
+    ]
+    media_address: str | None = None
+    storage_id: Annotated[
+        str | None,
+        Field(
+            description="Keeps the robot's stored data when the controller is renamed."
+        ),
+    ] = None
+    usb_cameras: Annotated[
+        dict[str, str] | None, Field(description="USB camera devices by camera name.")
+    ] = None
+
+
+class ControllerProvisioningRevision(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    controller: str
+    provisioning: ControllerProvisioning
+    retired_unix_millis: Annotated[
+        int | None,
+        Field(
+            description="Set once the controller is retired. A retired controller never runs again.",
+            ge=0,
+        ),
+    ] = None
+    revision: Annotated[int, Field(ge=0)]
 
 
 class DesiredConfiguration(BaseModel):
@@ -4199,6 +4233,22 @@ class PreviewProjected(BaseModel):
     )
     projection: PoseProjection
     status: Literal["projected"] = "projected"
+
+
+class ProvisionedControllerStatus(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    record: ControllerProvisioningRevision
+    run: Annotated[
+        ControllerRunState1
+        | ControllerRunState2
+        | ControllerRunState3
+        | ControllerRunState4
+        | ControllerRunState5,
+        Field(description="What the server is doing with a provisioned controller."),
+    ]
 
 
 class RelatedRobot(BaseModel):
@@ -4505,6 +4555,15 @@ class CompiledWaypoint(BaseModel):
         StrictFloat | None, Field(ge=0.0, le=1.0, title="GripperOpening")
     ] = None
     minimum_duration_seconds: Annotated[StrictFloat | None, Field(ge=0.0)] = None
+
+
+class ControllerFleetStatus(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    controllers: list[ProvisionedControllerStatus]
+    generation: Annotated[int, Field(ge=0)]
 
 
 class JobInput1(BaseModel):

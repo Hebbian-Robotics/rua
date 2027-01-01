@@ -7,8 +7,10 @@ use std::process::{Command, Output};
 
 use axum::extract::Path as RoutePath;
 use axum::http::{HeaderMap, StatusCode};
-use axum::{Json, Router, routing::get};
+use axum::{Json, Router, routing::get, routing::post};
 use serde_json::{Value, json};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::net::TcpListener;
 
 const PICKER: &str = "d2000000-0000-4000-8000-000000000001";
@@ -353,5 +355,140 @@ async fn options_before_the_command_are_refused() -> Result<(), Box<dyn std::err
     let output = rua(configuration.path(), &["--robot", "picker", "state"], &[]).await?;
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("put the command before its options"));
+    Ok(())
+}
+
+fn write_private_session_file(
+    configuration: &Path,
+    contents: &[u8],
+) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    use std::io::Write as _;
+
+    let session_directory = configuration.join("rua");
+    std::fs::create_dir_all(&session_directory)?;
+    let path = session_directory.join("cloud-session.json");
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path)?;
+    file.write_all(contents)?;
+    Ok(path)
+}
+
+#[tokio::test]
+async fn auth_recovery_and_local_version_work_with_corrupt_or_expired_saved_state()
+-> Result<(), Box<dyn std::error::Error>> {
+    let discovery_requests = Arc::new(AtomicUsize::new(0));
+    let refresh_requests = Arc::new(AtomicUsize::new(0));
+    let discovery_count = Arc::clone(&discovery_requests);
+    let refresh_count = Arc::clone(&refresh_requests);
+    let app = Router::new()
+        .route(
+            "/rua-cloud.json",
+            get(move || {
+                let discovery_count = Arc::clone(&discovery_count);
+                async move {
+                    discovery_count.fetch_add(1, Ordering::AcqRel);
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+            }),
+        )
+        .route(
+            "/auth/v1/oauth/token",
+            post(move || {
+                let refresh_count = Arc::clone(&refresh_count);
+                async move {
+                    refresh_count.fetch_add(1, Ordering::AcqRel);
+                    StatusCode::BAD_REQUEST
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let configuration = tempfile::tempdir()?;
+    let expires_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs()
+        + 3600;
+    let valid_session = serde_json::to_vec(&json!({
+        "api_origin": origin,
+        "auth_origin": origin,
+        "client_id": "00000000-0000-0000-0000-000000000001",
+        "access_token": "valid-token",
+        "refresh_token": "refresh-token",
+        "expires_at": expires_at,
+    }))?;
+    let session_path = write_private_session_file(configuration.path(), &valid_session)?;
+    let control_logout = rua(configuration.path(), &["auth", "logout"], &[]).await?;
+    assert_eq!(json_output(&control_logout)?, json!({"signed_in": false}));
+    assert!(!session_path.exists());
+
+    write_private_session_file(configuration.path(), b"{invalid-json")?;
+    std::fs::write(
+        configuration.path().join("rua/robot.json"),
+        b"{invalid-json",
+    )?;
+
+    let local_version = rua(configuration.path(), &["version", "--json"], &[]).await?;
+    assert!(json_output(&local_version)?.get("version").is_some());
+
+    let server_version = rua(
+        configuration.path(),
+        &["version", "--server-only", "--json"],
+        &[],
+    )
+    .await?;
+    assert_eq!(server_version.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&server_version.stderr).contains("robot.json"));
+
+    let login_with_corrupt = rua(
+        configuration.path(),
+        &["auth", "login", "--cloud-url", &origin],
+        &[],
+    )
+    .await?;
+    assert!(!login_with_corrupt.status.success());
+    assert_eq!(discovery_requests.load(Ordering::Acquire), 1);
+    assert!(String::from_utf8_lossy(&login_with_corrupt.stderr).contains("rua-cloud.json"));
+
+    let logout_corrupt = rua(configuration.path(), &["auth", "logout"], &[]).await?;
+    assert_eq!(json_output(&logout_corrupt)?, json!({"signed_in": false}));
+    assert!(!session_path.exists());
+
+    std::fs::remove_file(configuration.path().join("rua/robot.json"))?;
+    let expired_session = serde_json::to_vec(&json!({
+        "api_origin": origin,
+        "auth_origin": origin,
+        "client_id": "00000000-0000-0000-0000-000000000001",
+        "access_token": "expired-token",
+        "refresh_token": "revoked-refresh-token",
+        "expires_at": 1,
+    }))?;
+    write_private_session_file(configuration.path(), &expired_session)?;
+
+    let login_with_expired = rua(
+        configuration.path(),
+        &["auth", "login", "--cloud-url", &origin],
+        &[],
+    )
+    .await?;
+    assert!(!login_with_expired.status.success());
+    assert_eq!(discovery_requests.load(Ordering::Acquire), 2);
+    assert_eq!(refresh_requests.load(Ordering::Acquire), 0);
+
+    let logout_expired = rua(configuration.path(), &["auth", "logout"], &[]).await?;
+    assert_eq!(json_output(&logout_expired)?, json!({"signed_in": false}));
+    assert!(!session_path.exists());
+    assert_eq!(refresh_requests.load(Ordering::Acquire), 0);
+
+    server.abort();
     Ok(())
 }

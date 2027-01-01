@@ -34,11 +34,19 @@ impl TryFrom<String> for CameraName {
     }
 }
 
+impl std::str::FromStr for CameraName {
+    type Err = InvalidCameraName;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::try_from(name.to_owned())
+    }
+}
+
 impl TryFrom<&str> for CameraName {
     type Error = InvalidCameraName;
 
     fn try_from(name: &str) -> Result<Self, Self::Error> {
-        Self::try_from(name.to_owned())
+        name.parse()
     }
 }
 
@@ -109,31 +117,6 @@ impl std::fmt::Display for InvalidCameraName {
 
 impl std::error::Error for InvalidCameraName {}
 
-#[cfg(test)]
-mod camera_name_tests {
-    use super::{CameraName, SnapshotName};
-
-    #[test]
-    fn simulator_views_round_trip_without_becoming_participant_names() {
-        let renderer_view = "sim_Left wrist/close-up";
-        let name: SnapshotName = serde_json::from_value(renderer_view.into()).unwrap();
-        assert_eq!(name.as_str(), renderer_view);
-        assert_eq!(serde_json::to_value(name).unwrap(), renderer_view);
-        assert!(CameraName::try_from(renderer_view).is_err());
-        assert!(serde_json::from_value::<SnapshotName>("../outside".into()).is_err());
-    }
-
-    #[test]
-    fn camera_names_use_safe_ascii_and_have_bounded_length() {
-        for name in ["a", "front_2", "a".repeat(40).as_str()] {
-            assert_eq!(CameraName::try_from(name).unwrap().as_str(), name);
-        }
-        for name in ["", "UPPER", "../outside", "café", "a".repeat(41).as_str()] {
-            assert!(CameraName::try_from(name).is_err());
-        }
-    }
-}
-
 /// One captured JPEG with its source timestamp and retrieval interval.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ObservationFrame {
@@ -181,4 +164,29 @@ pub struct JobCameraHistory {
     pub images: Vec<JobCameraImage>,
     pub missed_samples: usize,
     pub truncated: bool,
+}
+
+#[cfg(test)]
+mod camera_name_tests {
+    use super::{CameraName, SnapshotName};
+
+    #[test]
+    fn simulator_views_round_trip_without_becoming_participant_names() {
+        let renderer_view = "sim_Left wrist/close-up";
+        let name: SnapshotName = serde_json::from_value(renderer_view.into()).unwrap();
+        assert_eq!(name.as_str(), renderer_view);
+        assert_eq!(serde_json::to_value(name).unwrap(), renderer_view);
+        assert!(CameraName::try_from(renderer_view).is_err());
+        assert!(serde_json::from_value::<SnapshotName>("../outside".into()).is_err());
+    }
+
+    #[test]
+    fn camera_names_use_safe_ascii_and_have_bounded_length() {
+        for name in ["a", "front_2", "a".repeat(40).as_str()] {
+            assert_eq!(CameraName::try_from(name).unwrap().as_str(), name);
+        }
+        for name in ["", "UPPER", "../outside", "café", "a".repeat(41).as_str()] {
+            assert!(CameraName::try_from(name).is_err());
+        }
+    }
 }
