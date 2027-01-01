@@ -183,3 +183,16 @@ impl Failure {
         json!({ "error": error })
     }
 }
+
+pub(super) fn print_result(result: Result<serde_json::Value, Failure>) -> ExitCode {
+    match result {
+        Ok(value) => {
+            println!("{}", print_compactable(value, true));
+            ExitCode::SUCCESS
+        }
+        Err(failure) => {
+            eprintln!("{}", print_compactable(failure.to_json(), true));
+            failure.exit_code()
+        }
+    }
+}

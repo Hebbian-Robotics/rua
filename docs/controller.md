@@ -108,7 +108,7 @@ require the gateway's expected arm set on operator routes under
 Configure `cameras` and `usb_cameras` inside each API group. The simulator
 camera socket requires an unscoped deployment. The default
 `camera_publish_issuer` is `"require_gateway"` and needs a
-[gateway token](cameras.md#configure-hosted-camera-publishing). Use
+[gateway token](cameras.md#configure-camera-publishing-through-a-gateway). Use
 `"allow_local"` only on a local-only origin for loopback publishing.
 
 ### Remote controller configuration and status
@@ -163,7 +163,7 @@ per group. As the server user, issue a code for that file. It expires after
 target/release/hebbian-rua-server pairing-code --file /path/to/private/left-controller.pairing
 ```
 
-A hosted gateway can instead call `POST /v1/controllers/{controller_id}/pairing-code`
+A gateway can instead call `POST /v1/controllers/{controller_id}/pairing-code`
 on the private origin. Set `pairing_issuer_credential_env` to the variable
 holding a separate random UUID v4 bearer credential. Restrict the credential
 and endpoint to the gateway.

@@ -59,6 +59,56 @@ enum Verifier {
 }
 
 impl Configuration {
+    fn public_login_profile(
+        &self,
+        api_url: &Url,
+        verifier: &Verifier,
+    ) -> Result<serde_json::Value> {
+        let scopes = self
+            .scopes
+            .clone()
+            .unwrap_or_else(|| vec!["openid".into(), "offline_access".into()]);
+        ensure!(
+            scopes.iter().any(|scope| scope == "openid")
+                && scopes.iter().all(|scope| !scope.is_empty()
+                    && scope
+                        .bytes()
+                        .all(|byte| matches!(byte, 0x21 | 0x23..=0x5b | 0x5d..=0x7e))),
+            "OIDC scopes must include openid and use valid OAuth scope characters"
+        );
+        let login_profile = match verifier {
+            Verifier::Introspection { .. } | Verifier::JwtUserInfo(_) => {
+                WorkspaceLoginProfile::OpenIdConnect
+            }
+            Verifier::Extension(verifier) => verifier.login_profile(),
+        };
+        Ok(match login_profile {
+            WorkspaceLoginProfile::OpenIdConnect => json!({
+                "apiUrl": api_url.origin().ascii_serialization(),
+                "oidcIssuer": self.issuer,
+                "clientId": self.cli_client_id,
+                "scopes": scopes,
+            }),
+            WorkspaceLoginProfile::OAuth {
+                authorization_endpoint,
+                token_endpoint,
+            } => {
+                ensure!(
+                    authorization_endpoint.origin() == token_endpoint.origin(),
+                    "OAuth endpoints must share an origin"
+                );
+                json!({
+                    "apiUrl": api_url.origin().ascii_serialization(),
+                    "oauth": {
+                        "authorizationEndpoint": provider_url(authorization_endpoint.as_str())?.as_str(),
+                        "tokenEndpoint": provider_url(token_endpoint.as_str())?.as_str(),
+                    },
+                    "clientId": self.cli_client_id,
+                })
+            }
+        })
+    }
+
     fn load_verifier(&self, factory: Option<WorkspaceIdentityFactory>) -> Result<Verifier> {
         let config = self;
         Ok(match config.verifier.as_deref() {
@@ -272,36 +322,7 @@ impl Provider {
             .all(|value| !value.trim().is_empty()),
             "Shared Workspaces requires an audience, an operator subject, and a CLI client"
         );
-        let scopes = config
-            .scopes
-            .unwrap_or_else(|| vec!["openid".into(), "offline_access".into()]);
-        ensure!(
-            scopes.iter().any(|scope| scope == "openid")
-                && scopes.iter().all(|scope| !scope.is_empty()
-                    && scope
-                        .bytes()
-                        .all(|byte| matches!(byte, 0x21 | 0x23..=0x5b | 0x5d..=0x7e))),
-            "OIDC scopes must include openid and use valid OAuth scope characters"
-        );
-        let login_profile = match &verifier {
-            Verifier::Introspection { .. } | Verifier::JwtUserInfo(_) => {
-                WorkspaceLoginProfile::OpenIdConnect
-            }
-            Verifier::Extension(verifier) => verifier.login_profile(),
-        };
-        let public_profile = match login_profile {
-            WorkspaceLoginProfile::OpenIdConnect => json!({
-                "apiUrl": api_url.origin().ascii_serialization(),
-                "oidcIssuer": config.issuer,
-                "clientId": config.cli_client_id,
-                "scopes": scopes,
-            }),
-            WorkspaceLoginProfile::OAuthAuthorizationOrigin(origin) => json!({
-                "apiUrl": api_url.origin().ascii_serialization(),
-                "authUrl": provider_url(origin.as_str())?.origin().ascii_serialization(),
-                "clientId": config.cli_client_id,
-            }),
-        };
+        let public_profile = config.public_login_profile(&api_url, &verifier)?;
         Ok(Self {
             public_profile,
             api_origin: api_url.origin().ascii_serialization(),
@@ -961,7 +982,7 @@ mod tests {
     -> Result<()> {
         let provider = test_provider()?;
         assert_eq!(provider.public_profile["oidcIssuer"], "https://id.example");
-        assert!(provider.public_profile.get("authUrl").is_none());
+        assert!(provider.public_profile.get("oauth").is_none());
         assert!(matches!(
             provider.verify_api_credential("revocable", None).await,
             Ok(Some(Actor::Account { operator: true, .. }))

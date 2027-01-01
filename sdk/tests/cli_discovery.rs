@@ -398,7 +398,7 @@ async fn auth_recovery_and_local_version_work_with_corrupt_or_expired_saved_stat
             }),
         )
         .route(
-            "/auth/v1/oauth/token",
+            "/exchange",
             post(move || {
                 let refresh_count = Arc::clone(&refresh_count);
                 async move {

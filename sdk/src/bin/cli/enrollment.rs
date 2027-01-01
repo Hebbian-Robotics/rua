@@ -11,7 +11,7 @@ use hebbian_rua::contracts::{
     AdapterSerial, ControllerPairingFailure, Identifier, RobotEnrollment, RobotEnrollmentRequest,
     So101Enrollment,
 };
-use hebbian_rua::hosted::parse_origin;
+use hebbian_rua::origin::parse_origin;
 use reqwest::{Client, RequestBuilder, Url, redirect::Policy};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use crate::output::Failure;
 use crate::paths::configuration_directory;
-use crate::{hosted, hosted_session, runtime};
+use crate::{runtime, session, workspaces};
 
 #[derive(Args)]
 pub(super) struct AddRobot {
@@ -56,13 +56,11 @@ impl AddRobot {
         }
         let origin = parse_origin(api_url)?;
         let (origin, bearer) = if crate::read_bearer_token()?.is_none()
-            && hosted_session::signed_in_api_origin(api_url)
-                .await?
-                .is_none()
+            && session::signed_in_api_origin(api_url).await?.is_none()
         {
             (origin, None)
         } else {
-            let (origin, bearer) = hosted_session::resolve_account(Some(api_url)).await?;
+            let (origin, bearer) = session::resolve_account(Some(api_url)).await?;
             (origin, Some(bearer))
         };
         let client = Client::builder()
@@ -77,7 +75,7 @@ impl AddRobot {
             } else {
                 let request = client.get(format!("{origin}v1/workspaces"));
                 let memberships = send(&client, request, bearer.as_deref(), true).await?;
-                hosted::select_workspace(&memberships, &selection)?
+                workspaces::select_workspace(&memberships, &selection)?
             }),
         };
         let companion = runtime::controller().map_err(Error::Connection)?;

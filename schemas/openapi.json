@@ -371,7 +371,7 @@
             "description": "An app such as Claude called one of this server's tools. The app runs its\nown model, so the server records each call and its result without a turn.",
             "properties": {
               "app": {
-                "description": "The app's name: its product for a recognized hosted app, otherwise the\nname it registered with.",
+                "description": "The app's recognized product name or the name it registered with.",
                 "type": "string"
               },
               "arguments": true,

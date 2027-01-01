@@ -1106,8 +1106,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hosted_camera_publishing_refuses_loopback_without_the_issuer_credential()
-    -> anyhow::Result<()> {
+    async fn camera_publishing_refuses_loopback_without_the_issuer_credential() -> anyhow::Result<()>
+    {
         let issuer = uuid::Uuid::new_v4();
         let access = Arc::new(Access {
             publisher: CameraPublisherAccess::Gateway(issuer),
@@ -1147,7 +1147,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hosted_camera_invite_requires_camera_issuer_and_signs_a_publish_only_grant()
+    async fn camera_invite_requires_camera_issuer_and_signs_a_publish_only_grant()
     -> anyhow::Result<()> {
         use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 

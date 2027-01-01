@@ -171,7 +171,7 @@ export const agentHistoryPayloadSchema = z
       app: z
         .string()
         .describe(
-          "The app's name: its product for a recognized hosted app, otherwise the\nname it registered with.",
+          "The app's recognized product name or the name it registered with.",
         ),
       arguments: z.unknown(),
       is_error: z.boolean(),

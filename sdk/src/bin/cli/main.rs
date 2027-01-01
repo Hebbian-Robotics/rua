@@ -1,23 +1,26 @@
+mod auth;
 mod camera_publish;
 mod commands;
 mod configuration;
 mod connection;
+mod control_groups;
 mod doctor;
 #[cfg(unix)]
 mod enrollment;
-mod hosted;
-mod hosted_session;
 mod interactive;
 mod oauth;
 mod operator;
 mod output;
 mod paths;
+mod robots;
 #[cfg(unix)]
 mod runtime;
+mod session;
 mod target;
 mod telemetry;
 mod update;
 mod version;
+mod workspaces;
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -54,13 +57,13 @@ async fn run() -> ExitCode {
     let mut arguments = std::env::args_os();
     let executable = arguments.next();
     if executable.as_deref().is_some_and(|name| name == "rua auth") {
-        return hosted::run_auth(arguments).await;
+        return auth::run(arguments).await;
     }
     if executable
         .as_deref()
         .is_some_and(|name| name == "rua control-groups")
     {
-        return hosted::run(arguments).await;
+        return control_groups::run(arguments).await;
     }
     if executable
         .as_deref()
@@ -100,11 +103,11 @@ async fn run() -> ExitCode {
         .subcommand(doctor::command())
         .subcommand(configuration::Configuration::command())
         .subcommand(operator::command())
-        .subcommand(hosted::auth_command())
-        .subcommand(hosted::control_groups_command())
-        .subcommand(hosted::robot_command())
-        .subcommand(hosted::workspaces_command())
-        .subcommand(hosted::select_command())
+        .subcommand(auth::command())
+        .subcommand(control_groups::command())
+        .subcommand(robots::robot_command())
+        .subcommand(workspaces::command())
+        .subcommand(robots::select_command())
         .no_binary_name(true)
         .get_matches_from(arguments);
     if let Some(updater) = matches.subcommand_matches("update") {
@@ -132,10 +135,9 @@ async fn run_command(matches: &mut clap::ArgMatches) -> ExitCode {
         .subcommand_matches("select")
         .is_some_and(|selection| selection.get_flag("clear"))
     {
-        return hosted::clear_selection();
+        return robots::clear_selection();
     }
-    // WHY: Hosted commands resolve their own API origin or recover from broken saved sign-ins.
-    if let Some(exit_code) = run_hosted_command(matches).await {
+    if let Some(exit_code) = run_before_robot_selection(matches).await {
         return exit_code;
     }
     if let Some(version) = matches.subcommand_matches("version")
@@ -169,10 +171,10 @@ async fn run_command(matches: &mut clap::ArgMatches) -> ExitCode {
         return operator::run(operator, &target.api_url).await;
     }
     if let Some(selection) = matches.subcommand_matches("select") {
-        return hosted::run_select(selection, &target).await;
+        return robots::run_select(selection, &target).await;
     }
     if let Some(robot) = matches.subcommand_matches("robot") {
-        return hosted::run_robot(robot, &target).await;
+        return robots::run_robot(robot, &target).await;
     }
     let cli = Cli::from_arg_matches_mut(matches).unwrap_or_else(|error| error.exit());
     if let Some(control_group) = duplicate_expected_revision(&cli.expected_revision) {
@@ -215,11 +217,11 @@ async fn run_command(matches: &mut clap::ArgMatches) -> ExitCode {
     }
 }
 
-async fn run_hosted_command(matches: &clap::ArgMatches) -> Option<ExitCode> {
+async fn run_before_robot_selection(matches: &clap::ArgMatches) -> Option<ExitCode> {
     match matches.subcommand()? {
-        ("auth", arguments) => Some(hosted::run_auth_matches(arguments).await),
-        ("control-groups", arguments) => Some(hosted::run_control_groups_matches(arguments).await),
-        ("workspaces", arguments) => Some(hosted::run_workspaces_matches(arguments).await),
+        ("auth", arguments) => Some(auth::run_matches(arguments).await),
+        ("control-groups", arguments) => Some(control_groups::run_matches(arguments).await),
+        ("workspaces", arguments) => Some(workspaces::run_matches(arguments).await),
         _ => None,
     }
 }
@@ -246,7 +248,7 @@ async fn execute_with_client(
     target: &target::Target,
     cli: Cli,
 ) -> Result<Value, Failure> {
-    let session = Session {
+    let context = CommandContext {
         target,
         connection: cli.connection,
         options: CommandOptions {
@@ -263,12 +265,12 @@ async fn execute_with_client(
             | Command::Job(JobCommand::Run { .. })
             | Command::Debug(DebugCommand::Compilation(CompilationCommand::Run { .. }))
     ) {
-        connection::attach(server, session.connection.as_ref()).await?;
+        connection::attach(server, context.connection.as_ref()).await?;
     }
-    dispatch(server, &session, cli.command).await
+    dispatch(server, &context, cli.command).await
 }
 
-struct Session<'a> {
+struct CommandContext<'a> {
     target: &'a target::Target,
     connection: Option<ClientName>,
     options: CommandOptions,
@@ -276,10 +278,10 @@ struct Session<'a> {
 
 async fn dispatch(
     server: &RuaClient,
-    session: &Session<'_>,
+    context: &CommandContext<'_>,
     command: Command,
 ) -> Result<Value, Failure> {
-    let options = || session.options.clone();
+    let options = || context.options.clone();
     match command {
         Command::Capabilities => json_value(&server.get_server_capabilities().await?),
         Command::Describe => json_value(&server.describe_robot().await?),
@@ -294,19 +296,19 @@ async fn dispatch(
             json_value(&server.get_operation(&id).await?)
         }
         Command::Debug(DebugCommand::Compilation(command)) => {
-            compilation(server, session, command).await
+            compilation(server, context, command).await
         }
         Command::Connect(arguments) => {
             connection::connect(
                 server,
-                session.target,
+                context.target,
                 &arguments,
-                session.connection.as_ref(),
+                context.connection.as_ref(),
             )
             .await
         }
         Command::Disconnect { all } => {
-            connection::disconnect(server, all, session.connection.as_ref()).await
+            connection::disconnect(server, all, context.connection.as_ref()).await
         }
         Command::Enable { control_group } => {
             json_value(&server.enable_with(&control_group, options()).await?)
@@ -342,7 +344,7 @@ async fn dispatch(
                 .await?;
             json_value(&PosePreviewBatchResponse { results })
         }
-        Command::Job(command) => job(server, session, command).await,
+        Command::Job(command) => job(server, context, command).await,
         Command::Session(SessionCommand::Status) => json_value(&server.get_session().await?),
         Command::Session(SessionCommand::List { last }) => {
             let from_unix_nano = last.map(|age| UnixNanos::now().minus(age));
@@ -438,7 +440,7 @@ fn parse_camera_names(names: Vec<String>) -> Result<Vec<SnapshotName>, Failure> 
 
 async fn compilation(
     server: &RuaClient,
-    session: &Session<'_>,
+    context: &CommandContext<'_>,
     command: CompilationCommand,
 ) -> Result<Value, Failure> {
     match command {
@@ -462,7 +464,7 @@ async fn compilation(
             let handle = server
                 .start_compiled_job_execution(
                     &id,
-                    session.options.expected_revisions.clone(),
+                    context.options.expected_revisions.clone(),
                     prior_job_run,
                     Vec::new(),
                     purpose,
@@ -509,7 +511,7 @@ struct PreviewCandidateInput {
 
 async fn job(
     server: &RuaClient,
-    session: &Session<'_>,
+    context: &CommandContext<'_>,
     command: JobCommand,
 ) -> Result<Value, Failure> {
     match command {
@@ -528,7 +530,7 @@ async fn job(
                     server,
                     &control_group,
                     takeover,
-                    session
+                    context
                         .options
                         .expected_revisions
                         .get(&control_group)
@@ -549,7 +551,7 @@ async fn job(
                     request,
                     purpose,
                     hebbian_rua::JobSubmissionOptions {
-                        expected_revisions: session.options.expected_revisions.clone(),
+                        expected_revisions: context.options.expected_revisions.clone(),
                         capture_cameras: cameras,
                         ..Default::default()
                     },

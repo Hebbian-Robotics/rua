@@ -1,4 +1,4 @@
-//! Workspace inventory and assignment bodies shared by local and hosted clients.
+//! Workspace inventory and assignment bodies.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

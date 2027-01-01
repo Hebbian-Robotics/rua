@@ -86,7 +86,7 @@ pub(super) async fn run(matches: &clap::ArgMatches, server: &str) -> ExitCode {
 async fn execute(configuration: Configuration, server: &str) -> Result<Value, Failure> {
     let token = std::env::var("RUA_MANAGEMENT_TOKEN")
         .map_err(|_| Failure::Usage("Set RUA_MANAGEMENT_TOKEN for this server".into()))?;
-    let origin = hebbian_rua::hosted::parse_origin(server)?.to_string();
+    let origin = hebbian_rua::origin::parse_origin(server)?.to_string();
     let group = configuration.group;
     let api_prefix = configuration.api_prefix;
     let segments = api_prefix.split('/').collect::<Vec<_>>();
