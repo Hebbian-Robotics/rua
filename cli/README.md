@@ -183,38 +183,21 @@ fields `position_mm`, `joints_degrees`, and
 
 ## Commands
 
-```text
-rua connect
-rua disconnect
-rua session  status | list
-rua state
-rua describe
-rua observation
-rua enable
-rua approve-recovery
-rua disable
-rua stop
-rua clear-fault
-rua preview-pose
-rua job  run | cancel | inspect | trace | images
-rua camera  invite | list | snapshot
-rua debug
-  operation
-  compilation  compile | inspect | import | run
-  recording
-  traces  list | pull
-rua auth
-  login
-  token
-  logout
-  keys  list | create | revoke
-rua workspaces  list | create | assign-control-group | invite | set-member | remove-member
-rua control-groups  list | robots | alias
-rua select [ROBOT] | --clear
-rua help [COMMAND]...
-```
+Every command prints one JSON value on stdout and exits. The CLI documents
+itself, and `--help` is the agent's manual: it carries units and examples.
+Discover commands and their arguments from the binary rather than a copied list:
 
-The Python installation also provides `rua update` for uv tool installs and `rua debug history export|merge|query` for local recording archives. Use `--help` at any level for arguments and flags.
+- `rua --help` lists the full command tree.
+- `rua <command> --help` shows a command's arguments and flags, at every level,
+  such as `rua job --help` and `rua job run --help`. `rua job run --help` also
+  prints a job JSON example.
+- `rua help [COMMAND]...` prints the same help.
+
+The tree is assembled from several sources, so `--help` is the only complete and
+current list; the [CLI definitions](../sdk/src/bin/cli/commands/mod.rs) are its
+source.
+
+The Python installation also provides `rua update` for uv tool installs and `rua debug history export|merge|query` for local recording archives. Those commands live outside the Rust help tree.
 
 Use `rua describe` for robot geometry and coordinate frames, `rua observation` for current feedback and camera images, and `rua stop CONTROL_GROUP` to interrupt motion. Use `rua debug --help` for retained operations, compilation artifacts, recordings and controller traces.
 
@@ -235,9 +218,7 @@ link its run to a finished job with
 `debug compilation run <id> --purpose "Finish the placement" --prior-job-run <job-run-id>`.
 The linked run starts at step zero.
 
-For the full command tree and flags, run `rua --help` or
-`rua <command> --help`. The [CLI definitions](../sdk/src/bin/cli/commands/mod.rs)
-also supply that help. To publish a camera, follow the
+To publish a camera, follow the
 [remote camera workflow](../docs/cameras.md#publish-a-camera-from-another-computer).
 
 ## Pose previews
