@@ -127,6 +127,7 @@ class ScriptedHttpServer:
         self.capture_observation = capture_observation
         self.job_run = job_run
         self.job_run_id = "scripted-job-run"
+        self.job_images: dict[str, object] | None = None
 
     async def handle(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -194,6 +195,12 @@ class ScriptedHttpServer:
                 and self.job_run is not None
             ):
                 result = self.job_run
+            elif (
+                method == "GET"
+                and path == f"/job-runs/{self.job_run_id}/images"
+                and self.job_images is not None
+            ):
+                result = self.job_images
             elif method == "POST" and path == "/observations":
                 if self.capture_observation is not None:
                     result = await self.capture_observation()

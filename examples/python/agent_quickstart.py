@@ -587,20 +587,22 @@ async def run_openai(
 
 def next_chat_request(
     history: "Sequence[ChatCompletionMessageParam]",
+    live_view: "ChatCompletionMessageParam | None" = None,
 ) -> "tuple[list[ChatCompletionMessageParam], list[ChatCompletionMessageParam]]":
     # INVARIANT: The request is a copy of the kept history, so appending later
     # replies to the kept history cannot change a request that was recorded.
-    retained = without_older_images(history)
+    retained = without_older_images(history, live_view)
     return retained, list(retained)
 
 
 def without_older_images(
     history: "Sequence[ChatCompletionMessageParam]",
+    live_view: "ChatCompletionMessageParam | None" = None,
 ) -> "list[ChatCompletionMessageParam]":
     # WHY: The loop resends the whole history, so frames the model already
     # answered would grow every request. Keep the first observation and the
-    # newest frames, even when later turns added none, and replace the frames
-    # in between with a note.
+    # newest frames. A job replay can be newer in chat than the last live
+    # view, but it cannot replace that view.
     def has_image(message: "ChatCompletionMessageParam") -> bool:
         content = message.get("content")
         return (
@@ -622,6 +624,7 @@ def without_older_images(
         content = message.get("content")
         if (
             first < index < newest_frames
+            and message is not live_view
             and message["role"] == "user"
             and isinstance(content, list)
         ):
@@ -653,17 +656,19 @@ async def run_openai_chat(
         {"role": "system", "content": instructions},
         {"role": "user", "content": task},
     ]
+    live_view: ChatCompletionMessageParam | None = None
     async with AsyncOpenAI() as client:
         revisions: Mapping[str, int] | None = None
         for turn_number in count(1):
             if revisions is None or await robot.observation_is_stale(revisions):
                 observation = await robot_tools.observe(wait_for_recovery=True)
                 history.append(observation.message)
+                live_view = observation.message
                 revisions = observation.revisions
             with agent_span(robot.tracer, "model turn", {"hebbian.turn": turn_number}):
                 # WHY: Keep the trimmed history, so superseded frames are released
                 # instead of only being left out of the request.
-                history, sent = next_chat_request(history)
+                history, sent = next_chat_request(history, live_view)
                 completion = await client.chat.completions.create(
                     model=model, messages=sent, tools=tools
                 )
@@ -682,6 +687,13 @@ async def run_openai_chat(
                 )
             await robot.save_tool_results(turn_id, turn.results)
             history.extend(turn.messages)
+            # INVARIANT: The adapter emits one user message per result with
+            # cameras, in call order, after all the tool messages.
+            views = (m for m in turn.messages if m["role"] == "user")
+            pictured = (result for result in turn.results if result.cameras)
+            for view, result in zip(views, pictured, strict=True):
+                if result.job_images is None:
+                    live_view = view
             if robot.finish is not None:
                 print(robot.finish.reason)
                 return

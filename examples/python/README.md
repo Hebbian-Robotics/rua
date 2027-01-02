@@ -105,6 +105,10 @@ server refuses a command because of a stale revision or interlock, the agent
 waits for a fresh observation before continuing. A fault or uncertain command
 outcome ends the run.
 
+With `openai_chat`, reviewing `last_job_run` keeps the latest live camera
+view alongside the job images. The next live view replaces both, while the
+initial observation stays in the conversation.
+
 ## Example scope
 
 - The robot state snippet reads a single snapshot. Continuous monitoring and

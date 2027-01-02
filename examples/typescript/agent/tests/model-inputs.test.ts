@@ -65,7 +65,11 @@ function submittedImages(
   });
 }
 
-function modelReply(provider: Provider, turn: number): Response {
+function modelReply(
+  provider: Provider,
+  turn: number,
+  calls?: RobotToolResult["call"][],
+): Response {
   switch (provider) {
     case "openai":
       return Response.json({
@@ -75,8 +79,11 @@ function modelReply(provider: Provider, turn: number): Response {
       });
     case "openai_chat": {
       // INVARIANT: Each reply calls the tools whose results the test adds next.
-      const callIds =
-        [["inspect-left", "inspect-right"], ["no-images"]][turn - 1] ?? [];
+      const toolCalls =
+        calls ??
+        (
+          [["inspect-left", "inspect-right"], ["no-images"]][turn - 1] ?? []
+        ).map((id) => ({ id, name: "observe_robot", arguments: {} }));
       return Response.json({
         id: `completion-${turn}`,
         object: "chat.completion",
@@ -85,15 +92,18 @@ function modelReply(provider: Provider, turn: number): Response {
         choices: [
           {
             index: 0,
-            finish_reason: callIds.length > 0 ? "tool_calls" : "stop",
+            finish_reason: toolCalls.length > 0 ? "tool_calls" : "stop",
             message: {
               role: "assistant",
               content: null,
               refusal: null,
-              tool_calls: callIds.map((id) => ({
-                id,
+              tool_calls: toolCalls.map((call) => ({
+                id: call.id,
                 type: "function",
-                function: { name: "observe_robot", arguments: "{}" },
+                function: {
+                  name: call.name,
+                  arguments: JSON.stringify(call.arguments),
+                },
               })),
             },
           },
@@ -266,6 +276,64 @@ test.each(PROVIDERS)(
     }
   },
 );
+
+test("chat replays job images alongside the last live view", async () => {
+  const live = observationResult("live", { wrist: [2] });
+  const review = observationResult("review", { "Job run move": [3] });
+  review.call.arguments = { source: "last_job_run" };
+  review.jobImages = {
+    callId: "move",
+    images: [
+      {
+        camera: "wrist",
+        jpeg: Buffer.from([3]),
+        retrievedBetweenUnixSeconds: [2, 2.1],
+        elapsedSeconds: 0.1,
+        boundary: "motion",
+      },
+    ],
+    missedSamples: 0,
+    truncated: false,
+  };
+  const fresh = observationResult("refresh", { wrist: [4] });
+  const results = [live, review, fresh];
+  const requests: RequestWithImages[] = [];
+  vi.stubEnv("OPENAI_BASE_URL", "http://model.test");
+  vi.stubGlobal(
+    "fetch",
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      expect(new URL(request.url).host).toBe("model.test");
+      const result = results[requests.length];
+      requests.push((await request.json()) as RequestWithImages);
+      return modelReply(
+        "openai_chat",
+        requests.length,
+        result ? [result.call] : [],
+      );
+    },
+  );
+  const conversation = new OpenAIChatConversation({
+    apiKey: "local-test-key",
+    model: testModelIds.openai_chat,
+    systemPrompt: "Inspect the grip",
+    firstObservation: observation({ wrist: [1] }),
+    tools: [],
+    reasoningEffort: "high",
+  });
+  await conversation.nextTurn();
+  for (const result of results) {
+    conversation.addToolResults([result]);
+    await conversation.nextTurn();
+  }
+  expect(
+    requests.map(({ messages }) =>
+      submittedImages("openai_chat", {
+        messages: (messages ?? []).filter((message) => message.role === "user"),
+      }).map((image) => image[0]),
+    ),
+  ).toEqual([[1], [1, 2], [1, 2, 3], [1, 4]]);
+});
 
 test("the next chat request drops superseded frames from the kept history", () => {
   const frame = (data: string) => ({
