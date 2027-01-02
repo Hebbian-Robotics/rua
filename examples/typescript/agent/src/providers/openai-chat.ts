@@ -89,20 +89,24 @@ function observationMessage(
 
 // INVARIANT: The request is a copy of the kept history, so appending later
 // replies to the kept history cannot change a request that was recorded.
-export function nextChatRequest(messages: ChatCompletionMessageParam[]): {
+export function nextChatRequest(
+  messages: ChatCompletionMessageParam[],
+  liveView?: ChatCompletionMessageParam,
+): {
   retained: ChatCompletionMessageParam[];
   request: ChatCompletionMessageParam[];
 } {
-  const retained = withoutOlderImages(messages);
+  const retained = withoutOlderImages(messages, liveView);
   return { retained, request: [...retained] };
 }
 
 // WHY: The client resends the whole history, so camera frames from turns the
 // model has already answered would grow every request without bound. Keep the
-// first observation and the newest frames, even when later turns added none,
-// and replace the frames in between with a note.
+// first observation and the newest frames. A job replay can be newer in chat
+// than the last live view, but it cannot replace that view.
 function withoutOlderImages(
   messages: ChatCompletionMessageParam[],
+  liveView?: ChatCompletionMessageParam,
 ): ChatCompletionMessageParam[] {
   const hasImage = (message: ChatCompletionMessageParam) =>
     message.role === "user" &&
@@ -116,6 +120,7 @@ function withoutOlderImages(
   return messages.map((message, index) =>
     index > first &&
     index < newestFrames &&
+    message !== liveView &&
     message.role === "user" &&
     Array.isArray(message.content)
       ? {
@@ -139,6 +144,7 @@ export class OpenAIChatConversation implements ModelConversation {
   private readonly settings: ConversationSettings;
   private readonly tools: ChatCompletionFunctionTool[];
   private messages: ChatCompletionMessageParam[];
+  private liveView?: ChatCompletionMessageParam;
 
   constructor(settings: ConversationSettings, client?: OpenAI) {
     if (settings.reasoningEffort === "persistent")
@@ -162,7 +168,7 @@ export class OpenAIChatConversation implements ModelConversation {
   async nextTurn(signal?: AbortSignal): Promise<ModelResponse> {
     // WHY: Keep the trimmed history, so superseded frames are released instead
     // of only being left out of the request.
-    const next = nextChatRequest(this.messages);
+    const next = nextChatRequest(this.messages, this.liveView);
     this.messages = next.retained;
     const request: ChatCompletionCreateParamsNonStreaming = {
       model: this.settings.model,
@@ -204,16 +210,20 @@ export class OpenAIChatConversation implements ModelConversation {
         content: result.isError ? `Error: ${result.text}` : result.text,
       });
     for (const result of results) {
-      if (result.cameras && Object.keys(result.cameras).length > 0)
-        this.addObservation({
+      if (result.cameras && Object.keys(result.cameras).length > 0) {
+        const view = observationMessage({
           text: `Images requested by tool call ${result.call.id}.\n${result.text}`,
           cameras: result.cameras,
         });
+        this.messages.push(view);
+        if (!result.jobImages) this.liveView = view;
+      }
     }
     if (observation) this.addObservation(observation);
   }
 
   addObservation(observation: Observation): void {
-    this.messages.push(observationMessage(observation));
+    this.liveView = observationMessage(observation);
+    this.messages.push(this.liveView);
   }
 }

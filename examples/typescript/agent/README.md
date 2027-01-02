@@ -47,6 +47,10 @@ The model needs tool calling, and image input to see the cameras. Reasoning
 effort and inference mode are not sent to these servers. The viewer does not
 list this provider, since its models depend on the server.
 
+With `openai_chat`, reviewing `last_job_run` keeps the latest live camera
+view alongside the job images. The next live view replaces both, while the
+initial observation stays in the conversation.
+
 Use `--camera wrist,overhead` to select views. The model receives available
 frames and the names of missing feeds on each observation. Losing a feed
 does not stop a running job.

@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from base64 import b64encode
+from base64 import b64decode, b64encode
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import aclosing, asynccontextmanager
 from functools import partial
@@ -821,6 +821,99 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
         json.loads(observation)["control_groups"][0]["sampled_unix_nano"]
         == "2000000000"
     )
+
+
+def test_chat_replays_job_images_alongside_the_last_live_view(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests: list[str] = []
+    calls = [
+        ("move", "run_job", {"purpose": "Close", "steps": [{"gripper_opening": 0.0}]}),
+        ("review", "observe_robot", {"source": "last_job_run"}),
+        ("refresh", "observe_robot", {}),
+    ]
+
+    def reply(_first: bool) -> dict[str, object]:
+        index = len(requests) - 1
+        return provider_reply(
+            "openai_chat", index < len(calls), initial_calls=calls[index : index + 1]
+        )
+
+    frames = iter([(1.0, b"initial"), (3.0, b"live"), (4.0, b"fresh")])
+
+    async def capture() -> object:
+        stamp, frame = next(frames)
+        return {
+            "status": "observation_captured",
+            "state": state_message(sampled_at=stamp)["state"],
+            "cameras": {
+                "table": {
+                    "jpeg_base64": b64encode(frame).decode(),
+                    "retrieved_between_unix_seconds": [stamp, stamp + 0.1],
+                }
+            },
+            "missing_optional_cameras": [],
+        }
+
+    async def exercise() -> None:
+        async with (
+            asyncio.timeout(10),
+            scripted_provider(requests, reply) as origin,
+            scripted_http_server(capture_observation=capture) as server,
+            RuaClient(server.url) as client,
+        ):
+            server.job_run = {
+                "id": server.job_run_id,
+                "compilation_id": None,
+                "continuation": None,
+                "control_groups": ["follower"],
+                "requested_steps": [
+                    {
+                        "control_groups": {
+                            "follower": {"kind": "gripper", "gripper_opening": 0.0}
+                        }
+                    }
+                ],
+                "phase": {"state": "completed"},
+                "steps": [],
+            }
+            server.job_images = {
+                "expires_in_seconds": 60.0,
+                "images": [
+                    {
+                        "camera": "table",
+                        "frame": {
+                            "jpeg_base64": b64encode(b"during").decode(),
+                            "retrieved_between_unix_seconds": [2.0, 2.1],
+                        },
+                        "elapsed_seconds": 0.1,
+                        "boundary": "motion",
+                    }
+                ],
+                "missed_samples": 0,
+                "truncated": False,
+            }
+            monkeypatch.setenv("OPENAI_BASE_URL", origin)
+            monkeypatch.setenv("OPENAI_API_KEY", "local-test-key")
+            robot = AgentRobotTools(client, "follower", cameras=["table"])
+            await run_openai_chat(robot, "Inspect the grip", "local-model", "Inspect")
+
+    asyncio.run(exercise())
+    assert [
+        [
+            b64decode(part["image_url"]["url"].split(",")[1])
+            for message in json.loads(request)["messages"]
+            if isinstance(message["content"], list)
+            for part in message["content"]
+            if part["type"] == "image_url"
+        ]
+        for request in requests
+    ] == [
+        [b"initial"],
+        [b"initial", b"live"],
+        [b"initial", b"live", b"during"],
+        [b"initial", b"fresh"],
+    ]
 
 
 def test_chat_history_drops_frames_the_model_already_answered() -> None:
