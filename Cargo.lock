@@ -4912,6 +4912,7 @@ dependencies = [
  "mcap",
  "prost",
  "reqwest 0.13.6",
+ "rustix 1.1.7",
  "rustls",
  "serde",
  "serde_json",

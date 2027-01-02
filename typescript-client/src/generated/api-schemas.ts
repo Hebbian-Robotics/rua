@@ -3396,7 +3396,10 @@ export type RecordingDownloadLinkSchemaType = z.infer<
   typeof recordingDownloadLinkSchema
 >;
 
-export const recordingWarningSchema = z.enum(["controller_interrupted"]);
+export const recordingWarningSchema = z.enum([
+  "controller_interrupted",
+  "low_disk_space",
+]);
 
 export type RecordingWarningSchemaType = z.infer<typeof recordingWarningSchema>;
 

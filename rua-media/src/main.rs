@@ -26,7 +26,10 @@ enum MediaCommand {
 
 use config::ServeArguments;
 use error::PublisherError;
-use hebbian_contracts::{RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE, RecordingWarning};
+use hebbian_contracts::{
+    RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE, RECORDER_LOW_DISK_SPACE_AT_STARTUP_EXIT_CODE,
+    RECORDER_LOW_DISK_SPACE_EXIT_CODE, RecordingWarning,
+};
 mod camera_cli;
 use server_access::Credentials;
 use std::{io, process::ExitCode, sync::Arc};
@@ -124,11 +127,20 @@ async fn run() -> Result<ExitCode, PublisherError> {
         MediaCommand::Camera(command) => command.run().await?,
         MediaCommand::ProbeLivekit => probe_livekit().await?,
         MediaCommand::Serve(arguments) => serve(arguments).await?,
-        MediaCommand::Record(arguments) => match rua_media::recorder::record(arguments).await? {
-            None => {}
-            Some(RecordingWarning::ControllerInterrupted) => {
+        MediaCommand::Record(arguments) => match rua_media::recorder::record(arguments).await {
+            Err(error @ rua_media::recorder::RecorderError::LowDiskSpaceAtStartup { .. }) => {
+                tracing::error!(%error, "Recording not started");
+                return Ok(ExitCode::from(RECORDER_LOW_DISK_SPACE_AT_STARTUP_EXIT_CODE));
+            }
+            Err(error) => return Err(error.into()),
+            Ok(None) => {}
+            Ok(Some(RecordingWarning::ControllerInterrupted)) => {
                 tracing::warn!("Recording finalized with a gap in control group telemetry");
                 return Ok(ExitCode::from(RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE));
+            }
+            Ok(Some(RecordingWarning::LowDiskSpace)) => {
+                tracing::warn!("Recording finalized early because the disk is nearly full");
+                return Ok(ExitCode::from(RECORDER_LOW_DISK_SPACE_EXIT_CODE));
             }
         },
     }
