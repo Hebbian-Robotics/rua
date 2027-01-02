@@ -5,7 +5,6 @@ import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
 import { streamSSE } from "hono/streaming";
 import type { ZodType } from "zod";
-import { PROVIDERS } from "../../../agent/src/providers/types.js";
 import {
   MAX_RUN_REQUEST_BYTES,
   type Provider,
@@ -13,7 +12,7 @@ import {
   type RunEvent,
   runRequestSchema,
 } from "../../shared/run-api.js";
-import { viewerModelCatalog } from "./model-catalog.js";
+import { VIEWER_PROVIDERS, viewerModelCatalog } from "./model-catalog.js";
 import {
   RunConflictError,
   type RunManager,
@@ -53,7 +52,7 @@ export function createApp({
   app.get("/api/health", (context) => context.json({ ok: true }));
   app.get("/api/model-providers", (context) =>
     context.json(
-      PROVIDERS.map((provider) => ({
+      VIEWER_PROVIDERS.map((provider) => ({
         provider,
         ...viewerModelCatalog[provider],
         available: configuredProviders.includes(provider),

@@ -174,6 +174,7 @@ forbidden_modules = [
     "hebbian_rua.client.environment",
     "hebbian_rua.client.llm.robot_tools",
     "hebbian_rua.client.llm.openai",
+    "hebbian_rua.client.llm.openai_chat",
     "hebbian_rua.client.llm.anthropic",
     "hebbian_rua.client.llm.gemini",
     "asyncio",

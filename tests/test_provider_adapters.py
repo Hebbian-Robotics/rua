@@ -6,6 +6,7 @@ import pytest
 from anthropic.types import Message, MessageParam
 from anthropic.types.beta import BetaMessage, BetaMessageParam
 from google.genai import types
+from openai.types.chat import ChatCompletion
 from openai.types.responses import Response
 
 from hebbian_rua import (
@@ -24,10 +25,11 @@ from hebbian_rua.client.llm.anthropic import (
 )
 from hebbian_rua.client.llm.gemini import GeminiRobotTools
 from hebbian_rua.client.llm.openai import OpenAIRobotTools
+from hebbian_rua.client.llm.openai_chat import OpenAIChatRobotTools
 from hebbian_rua.client.llm.tool_turn import RobotToolTurn
 from tests.fixture_server_http import scripted_http_server
 
-type Provider = Literal["openai", "anthropic", "gemini"]
+type Provider = Literal["openai", "openai_chat", "anthropic", "gemini"]
 
 
 def openai_response(*, incomplete: bool = False) -> Response:
@@ -67,6 +69,44 @@ def openai_response(*, incomplete: bool = False) -> Response:
                     "arguments": "{",
                 },
             ],
+        }
+    )
+
+
+def openai_chat_completion(
+    *,
+    finish_reason: str = "tool_calls",
+    refusal: str | None = None,
+    choices: int = 1,
+) -> ChatCompletion:
+    def call(call_id: str, name: str, arguments: str) -> dict[str, object]:
+        return {
+            "id": call_id,
+            "type": "function",
+            "function": {"name": name, "arguments": arguments},
+        }
+
+    choice = {
+        "index": 0,
+        "finish_reason": finish_reason,
+        "message": {
+            "role": "assistant",
+            "content": "Inspect the robot",
+            "refusal": refusal,
+            "tool_calls": [
+                call("first", "observe_robot", "{}"),
+                call("second", "observe_robot", "{}"),
+                call("invalid", "run_job", "{"),
+            ],
+        },
+    }
+    return ChatCompletion.model_validate(
+        {
+            "id": "completion-1",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "test-model",
+            "choices": [{**choice, "index": index} for index in range(choices)],
         }
     )
 
@@ -136,7 +176,7 @@ def gemini_response(
     )
 
 
-@pytest.mark.parametrize("provider", ["openai", "anthropic", "gemini"])
+@pytest.mark.parametrize("provider", ["openai", "openai_chat", "anthropic", "gemini"])
 def test_provider_turn_preserves_history_correlation_and_robot_errors(
     provider: Provider,
 ) -> None:
@@ -206,6 +246,57 @@ def test_provider_turn_preserves_history_correlation_and_robot_errors(
                         )
                     assert (
                         json.loads(outputs[0]["output"])["arms"] == "selected by user"
+                    )
+                case "openai_chat":
+                    adapter = OpenAIChatRobotTools(robot)
+                    captured = await adapter.observe()
+                    with pytest.raises(ValueError, match="incomplete"):
+                        await adapter.execute(
+                            openai_chat_completion(finish_reason="length"),
+                            expected_revisions=captured.revisions,
+                        )
+                    turn = await adapter.execute(
+                        openai_chat_completion(), expected_revisions=captured.revisions
+                    )
+                    observation, messages = json.loads(
+                        json.dumps((captured.message, turn.messages))
+                    )
+                    assert messages[0]["role"] == "assistant"
+                    assert messages[0]["content"] == "Inspect the robot"
+                    assert [call["id"] for call in messages[0]["tool_calls"]] == [
+                        "first",
+                        "second",
+                        "invalid",
+                    ]
+                    outputs = [
+                        message for message in messages if message["role"] == "tool"
+                    ]
+                    # INVARIANT: Every call is answered before any image message follows.
+                    assert [message["role"] for message in messages[1:4]] == [
+                        "tool",
+                        "tool",
+                        "tool",
+                    ]
+                    result_ids = [output["tool_call_id"] for output in outputs]
+                    assert "Invalid input" in outputs[-1]["content"]
+                    for message in (observation, messages[-1]):
+                        assert message.get("role") == "user"
+                        blocks = message["content"]
+                        assert blocks[1] == {
+                            "type": "text",
+                            "text": "Camera: Job run move image 1: table, +0.250s, motion",
+                        }
+                        assert (
+                            blocks[2]["image_url"]["url"]
+                            == "data:image/jpeg;base64,Zmlyc3Q="
+                        )
+                        assert blocks[3] == {"type": "text", "text": "Camera: table"}
+                        assert (
+                            blocks[4]["image_url"]["url"]
+                            == "data:image/jpeg;base64,Y3VycmVudA=="
+                        )
+                    assert (
+                        json.loads(outputs[0]["content"])["arms"] == "selected by user"
                     )
                 case "anthropic":
                     adapter = AnthropicRobotTools(robot)
@@ -354,6 +445,58 @@ def test_anthropic_refusal_runs_no_tools_and_ends_the_turn(
             assert not refused.should_stop
 
     asyncio.run(asyncio.wait_for(exercise(), timeout=10))
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [
+        openai_chat_completion(finish_reason="content_filter"),
+        openai_chat_completion(refusal="I can't help with that."),
+    ],
+)
+def test_openai_chat_refusal_runs_no_tools_and_ends_the_turn(
+    refused: ChatCompletion,
+) -> None:
+    async def exercise() -> None:
+        async with (
+            scripted_http_server() as server,
+            RuaClient(server.url) as client,
+        ):
+            adapter = OpenAIChatRobotTools(
+                RobotTools(
+                    client,
+                    "follower",
+                    configuration=RobotToolConfiguration(
+                        tools=("observe_robot", "run_job")
+                    ),
+                )
+            )
+            captured = await adapter.observe()
+            # WHY: The same tool calls must run when the reply is not a refusal.
+            control = await adapter.execute(
+                openai_chat_completion(), expected_revisions=captured.revisions
+            )
+            assert len(control.results) == 3
+
+            turn = await adapter.execute(refused, expected_revisions=captured.revisions)
+            assert turn.results == []
+            assert turn.messages == []
+
+    asyncio.run(asyncio.wait_for(exercise(), timeout=10))
+
+
+def test_openai_chat_accepts_tool_calls_with_a_stop_finish_reason() -> None:
+    completion = openai_chat_completion(finish_reason="stop")
+    assert [call.call_id for call in OpenAIChatRobotTools.tool_calls(completion)] == [
+        "first",
+        "second",
+        "invalid",
+    ]
+
+
+def test_openai_chat_rejects_more_than_one_choice() -> None:
+    with pytest.raises(ValueError, match="n=1"):
+        OpenAIChatRobotTools.tool_calls(openai_chat_completion(choices=2))
 
 
 @pytest.mark.parametrize(

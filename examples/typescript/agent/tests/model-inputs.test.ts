@@ -4,6 +4,10 @@ import { ClaudeConversation } from "../src/providers/claude.js";
 import { GeminiConversation } from "../src/providers/gemini.js";
 import { OpenAIConversation } from "../src/providers/openai.js";
 import {
+  nextChatRequest,
+  OpenAIChatConversation,
+} from "../src/providers/openai-chat.js";
+import {
   type Observation,
   PROVIDERS,
   type Provider,
@@ -12,6 +16,7 @@ import {
 const testModelIds = {
   anthropic: "claude-fable-5-2",
   openai: "gpt-6.2-astra",
+  openai_chat: "local-model",
   gemini: "gemini-4-neon",
 };
 
@@ -23,7 +28,7 @@ afterEach(() => {
 type ImageBlock = {
   type: string;
   source?: { data: string };
-  image_url?: string;
+  image_url?: string | { url: string };
   data?: string;
 };
 
@@ -36,15 +41,25 @@ function submittedImages(
   provider: Provider,
   request: RequestWithImages,
 ): Buffer[] {
+  const messages = request.messages ?? [];
+  const newMessages = messages.slice(
+    messages.findLastIndex((message) => message.role === "assistant") + 1,
+  );
   const blocks =
     provider === "anthropic"
-      ? request.messages?.findLast((message) => message.role === "user")
-          ?.content
-      : request.input?.flatMap((item) => item.content ?? []);
+      ? messages.findLast((message) => message.role === "user")?.content
+      : provider === "openai_chat"
+        ? newMessages.flatMap((message) =>
+            Array.isArray(message.content) ? message.content : [],
+          )
+        : request.input?.flatMap((item) => item.content ?? []);
   return (blocks ?? []).flatMap((block) => {
     const encoded =
       block.source?.data ??
-      block.image_url?.split(",")[1] ??
+      (typeof block.image_url === "string"
+        ? block.image_url
+        : block.image_url?.url
+      )?.split(",")[1] ??
       (block.type === "image" ? block.data : undefined);
     return encoded === undefined ? [] : [Buffer.from(encoded, "base64")];
   });
@@ -58,6 +73,33 @@ function modelReply(provider: Provider, turn: number): Response {
         status: "completed",
         output: [],
       });
+    case "openai_chat": {
+      // INVARIANT: Each reply calls the tools whose results the test adds next.
+      const callIds =
+        [["inspect-left", "inspect-right"], ["no-images"]][turn - 1] ?? [];
+      return Response.json({
+        id: `completion-${turn}`,
+        object: "chat.completion",
+        created: 0,
+        model: testModelIds.openai_chat,
+        choices: [
+          {
+            index: 0,
+            finish_reason: callIds.length > 0 ? "tool_calls" : "stop",
+            message: {
+              role: "assistant",
+              content: null,
+              refusal: null,
+              tool_calls: callIds.map((id) => ({
+                id,
+                type: "function",
+                function: { name: "observe_robot", arguments: "{}" },
+              })),
+            },
+          },
+        ],
+      });
+    }
     case "gemini":
       return Response.json({
         id: `interaction-${turn}`,
@@ -146,6 +188,7 @@ test.each(PROVIDERS)(
     const Conversation = {
       anthropic: ClaudeConversation,
       openai: OpenAIConversation,
+      openai_chat: OpenAIChatConversation,
       gemini: GeminiConversation,
     }[provider];
 
@@ -197,5 +240,79 @@ test.each(PROVIDERS)(
         submittedImages(provider, input as RequestWithImages),
       ),
     ).toEqual(expected.map((turn) => turn.map((bytes) => Buffer.from(bytes))));
+    if (provider === "openai_chat") {
+      const roles = (requests[1]?.messages ?? []).map(
+        (message) => message.role,
+      );
+      // INVARIANT: Every tool result answers its call before images follow.
+      expect(roles).toEqual([
+        "system",
+        "user",
+        "assistant",
+        "tool",
+        "tool",
+        "user",
+        "user",
+        "user",
+      ]);
+      const frame = (bytes: number[]) => Buffer.from(bytes).toString("base64");
+      // INVARIANT: A turn that adds no frame keeps the newest camera view.
+      expect(JSON.stringify(requests[2])).toContain(frame([3, 4]));
+      // INVARIANT: Older frames are dropped, while the first observation stays.
+      const fourth = JSON.stringify(requests[3]);
+      expect(fourth).toContain(frame([1, 2]));
+      expect(fourth).toContain(frame([11, 12]));
+      expect(fourth).not.toContain(frame([3, 4]));
+    }
   },
 );
+
+test("the next chat request drops superseded frames from the kept history", () => {
+  const frame = (data: string) => ({
+    role: "user" as const,
+    content: [
+      {
+        type: "image_url" as const,
+        image_url: { url: `data:image/jpeg;base64,${data}` },
+      },
+    ],
+  });
+  const reply = (id: string) => ({
+    role: "assistant" as const,
+    content: null,
+    tool_calls: [
+      {
+        id,
+        type: "function" as const,
+        function: { name: "observe_robot", arguments: "{}" },
+      },
+    ],
+  });
+  const toolReply = (id: string) => ({
+    role: "tool" as const,
+    tool_call_id: id,
+    content: "ok",
+  });
+  const history = [
+    { role: "system" as const, content: "Inspect the server" },
+    frame("Zmlyc3Q="),
+    reply("first"),
+    toolReply("first"),
+    frame("bWlkZGxl"),
+    reply("middle"),
+    toolReply("middle"),
+    frame("bGF0ZXN0"),
+    reply("text-only"),
+    toolReply("text-only"),
+  ];
+  const { retained, request } = nextChatRequest(history);
+  const sent = JSON.stringify(request);
+  retained.push({ role: "assistant", content: "Done", refusal: null });
+
+  const kept = JSON.stringify(retained);
+  expect(kept).toContain("Zmlyc3Q=");
+  expect(kept).toContain("bGF0ZXN0");
+  expect(kept).not.toContain("bWlkZGxl");
+  // INVARIANT: Appending to the kept history leaves the request unchanged.
+  expect(JSON.stringify(request)).toBe(sent);
+});

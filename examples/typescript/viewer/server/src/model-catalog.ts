@@ -1,5 +1,15 @@
-import { DEFAULT_OPENAI_MODEL } from "../../../agent/src/providers/types.js";
+import {
+  DEFAULT_OPENAI_MODEL,
+  PROVIDERS,
+} from "../../../agent/src/providers/types.js";
 import type { Provider } from "../../shared/run-api.js";
+
+// WHY: Chat Completions models depend on the server at OPENAI_BASE_URL, so there
+// are no presets to offer. Run that provider from the agent CLI instead.
+type ViewerProvider = Exclude<Provider, "openai_chat">;
+export const VIEWER_PROVIDERS = PROVIDERS.filter(
+  (provider): provider is ViewerProvider => provider !== "openai_chat",
+);
 
 export const viewerModelCatalog = {
   openai: {
@@ -26,6 +36,6 @@ export const viewerModelCatalog = {
     ],
   },
 } satisfies Record<
-  Provider,
+  ViewerProvider,
   { label: string; models: { id: string; label: string }[] }
 >;

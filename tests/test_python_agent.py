@@ -21,10 +21,13 @@ from examples.python.agent_quickstart import (
     Provider,
     UnavailableControlGroup,
     agent_policy,
+    next_chat_request,
     run_anthropic,
     run_gemini,
     run_openai,
+    run_openai_chat,
     run_task,
+    without_older_images,
 )
 from hebbian_rua import (
     HttpError,
@@ -281,6 +284,36 @@ def provider_reply(
                         "arguments": json.dumps(arguments),
                     }
                     for call_id, name, arguments in calls
+                ],
+            }
+        case "openai_chat":
+            return {
+                "id": "chat_first" if first_turn else "chat_second",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "local-model",
+                "choices": [
+                    {
+                        "index": 0,
+                        # WHY: Compatible servers often say "stop" even with tool calls.
+                        "finish_reason": "stop",
+                        "message": {
+                            "role": "assistant",
+                            "content": None if first_turn else "Done",
+                            "tool_calls": [
+                                {
+                                    "id": call_id,
+                                    "type": "function",
+                                    "function": {
+                                        "name": name,
+                                        "arguments": json.dumps(arguments),
+                                    },
+                                }
+                                for call_id, name, arguments in calls
+                            ]
+                            or None,
+                        },
+                    }
                 ],
             }
         case "anthropic":
@@ -623,6 +656,7 @@ def test_agent_turns_a_joint_only_group_and_rejects_unadvertised_calls(
     ("provider", "run_agent", "base_url_variable"),
     [
         ("openai", run_openai, "OPENAI_BASE_URL"),
+        ("openai_chat", run_openai_chat, "OPENAI_BASE_URL"),
         ("anthropic", run_anthropic, "ANTHROPIC_BASE_URL"),
         ("gemini", run_gemini, "GOOGLE_GEMINI_BASE_URL"),
     ],
@@ -654,6 +688,7 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
 
     model_id = {
         "openai": "gpt-6.2-astra",
+        "openai_chat": "local-model",
         "gemini": "gemini-4-neon",
         "anthropic": "claude-fable-5-2",
     }[provider]
@@ -665,6 +700,7 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
             scripted_http_server(capture_observation=capture_observation) as server,
         ):
             monkeypatch.setenv(base_url_variable, origin)
+            monkeypatch.setenv("OPENAI_API_KEY", "local-test-key")
             monkeypatch.setenv(f"{provider.upper()}_API_KEY", "local-test-key")
             monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "false")
             monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
@@ -688,7 +724,9 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
                 ]
                 assert started["kind"] == "task_started"
                 assert finished["kind"] == "task_finished"
-                input_key = "messages" if provider == "anthropic" else "input"
+                input_key = (
+                    "messages" if provider in ("anthropic", "openai_chat") else "input"
+                )
                 for turn, first in ((first_turn, True), (second_turn, False)):
                     assert turn["kind"] == "model_turn"
                     assert turn["provider"] == provider
@@ -724,13 +762,29 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
     assert "initial task" in first
     assert "1000000000" in first
     assert "aW5pdGlhbCBmcmFtZQ==" in first
-    assert "initial task" not in second
-    assert "1000000000" not in second
-    assert "aW5pdGlhbCBmcmFtZQ==" not in second
+    # WHY: Chat Completions keeps no server-side history, so the loop resends it.
+    resends_history = provider == "openai_chat"
+    assert ("initial task" in second) == resends_history
+    assert ("1000000000" in second) == resends_history
+    assert ("aW5pdGlhbCBmcmFtZQ==" in second) == resends_history
     assert second.count("ZnJlc2ggZnJhbWU=") == 1
 
     follow_up = json.loads(second)
     match provider:
+        case "openai_chat":
+            assert [message["role"] for message in follow_up["messages"][:3]] == [
+                "system",
+                "user",
+                "user",
+            ]
+            assistant, *outputs, images = follow_up["messages"][3:]
+            assert assistant["role"] == "assistant"
+            assert [call["id"] for call in assistant["tool_calls"]] == expected_ids
+            assert images["role"] == "user"
+            assert all(output["role"] == "tool" for output in outputs)
+            assert [output["tool_call_id"] for output in outputs] == expected_ids
+            observation = outputs[0]["content"]
+            assert outputs[-1]["content"].startswith("Error:")
         case "openai":
             assert follow_up["previous_response_id"] == "resp_first"
             *outputs, images = follow_up["input"]
@@ -767,3 +821,71 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
         json.loads(observation)["control_groups"][0]["sampled_unix_nano"]
         == "2000000000"
     )
+
+
+def test_chat_history_drops_frames_the_model_already_answered() -> None:
+    def frame(data: str) -> dict[str, object]:
+        return {
+            "type": "image_url",
+            "image_url": {"url": f"data:image/jpeg;base64,{data}"},
+        }
+
+    history = [
+        {"role": "system", "content": "instructions"},
+        {"role": "user", "content": [frame("Zmlyc3Q=")]},
+        {"role": "assistant", "content": "one"},
+        {"role": "user", "content": [frame("b2xk")]},
+        {"role": "assistant", "content": "two"},
+        {"role": "user", "content": [frame("bmV3")]},
+    ]
+    sent = json.dumps(without_older_images(history))  # ty: ignore[invalid-argument-type]
+    # WHY: The first observation and the newest frames must still reach the model.
+    assert "Zmlyc3Q=" in sent
+    assert "bmV3" in sent
+    assert "b2xk" not in sent
+    assert "Earlier camera image omitted" in sent
+
+    # WHY: A turn that adds no frame must not hide the newest camera view.
+    progress_only = [*history, {"role": "assistant", "content": "three"}]
+    sent = json.dumps(without_older_images(progress_only))  # ty: ignore[invalid-argument-type]
+    assert "bmV3" in sent
+    assert "b2xk" not in sent
+
+
+def test_next_chat_request_drops_superseded_frames_from_the_kept_history() -> None:
+    def frame(data: str) -> dict[str, object]:
+        url = f"data:image/jpeg;base64,{data}"
+        return {
+            "role": "user",
+            "content": [{"type": "image_url", "image_url": {"url": url}}],
+        }
+
+    def reply(call_id: str) -> dict[str, object]:
+        call = {"id": call_id, "type": "function"}
+        return {"role": "assistant", "content": None, "tool_calls": [call]}
+
+    def tool_reply(call_id: str) -> dict[str, object]:
+        return {"role": "tool", "tool_call_id": call_id, "content": "ok"}
+
+    history = [
+        {"role": "system", "content": "instructions"},
+        frame("Zmlyc3Q="),
+        reply("first"),
+        tool_reply("first"),
+        frame("bWlkZGxl"),
+        reply("middle"),
+        tool_reply("middle"),
+        frame("bGF0ZXN0"),
+        reply("text-only"),
+        tool_reply("text-only"),
+    ]
+    retained, request = next_chat_request(history)  # ty: ignore[invalid-argument-type]
+    sent = json.dumps(request)
+    retained.append({"role": "assistant", "content": "Done"})
+
+    kept = json.dumps(retained)
+    assert "Zmlyc3Q=" in kept
+    assert "bGF0ZXN0" in kept
+    assert "bWlkZGxl" not in kept
+    # WHY: Appending to the kept history leaves the request unchanged.
+    assert json.dumps(request) == sent

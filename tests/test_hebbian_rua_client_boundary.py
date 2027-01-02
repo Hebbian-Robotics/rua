@@ -17,6 +17,7 @@ PROVIDER_ADAPTER_IMPORTS = {
     "anthropic.py": "anthropic",
     "gemini.py": "google",
     "openai.py": "openai",
+    "openai_chat.py": "openai",
 }
 HEAVY_MODULES = (
     "mujoco",

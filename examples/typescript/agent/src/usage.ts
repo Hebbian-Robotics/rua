@@ -21,6 +21,8 @@ function requestedPriceContext(
   switch (provider) {
     case "openai":
       return { service_tier: inferenceMode };
+    case "openai_chat":
+      return undefined;
     case "anthropic":
       return { speed: inferenceMode };
     case "gemini":
@@ -33,6 +35,8 @@ export async function estimateModelCost(
   usage: TokenUsage,
   inferenceMode: InferenceMode = DEFAULT_INFERENCE_MODE,
 ): Promise<number | null> {
+  // WHY: Chat Completions names an API format, not who bills the request.
+  if (provider === "openai_chat") return null;
   const priceContext =
     usage.priceContext ?? requestedPriceContext(provider, inferenceMode);
   const billedTier =

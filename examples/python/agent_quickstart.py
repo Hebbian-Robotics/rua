@@ -15,7 +15,7 @@ from contextlib import asynccontextmanager, contextmanager, nullcontext, suppres
 from dataclasses import dataclass
 from functools import partial
 from itertools import count
-from typing import Annotated, Literal, TypedDict, cast
+from typing import TYPE_CHECKING, Annotated, Literal, TypedDict, cast
 from uuid import uuid4
 
 from cyclopts import App, Parameter
@@ -54,6 +54,13 @@ from hebbian_rua.client.llm.tool_catalog import JobAction, RobotToolName
 from hebbian_rua.client.rua_client import commands_parented_to
 from hebbian_rua.client.server_types import jobs_traced_with
 
+if TYPE_CHECKING:
+    from openai.types.chat import (
+        ChatCompletionContentPartParam,
+        ChatCompletionMessageParam,
+        ChatCompletionUserMessageParam,
+    )
+
 CLI_HELP = """Build a robot-use agent with OpenAI, Anthropic or Gemini.
 
 Set a model-provider key (OPENAI_API_KEY, ANTHROPIC_API_KEY or GEMINI_API_KEY).
@@ -71,7 +78,7 @@ server with --local-only-no-remote-cameras, then open the RUA example viewer.
 The provider stores conversation history. The loop executes the robot tools.
 """
 
-type Provider = Literal["openai", "anthropic", "gemini"]
+type Provider = Literal["openai", "openai_chat", "anthropic", "gemini"]
 
 command_line = App(help=CLI_HELP, version_flags=())
 
@@ -578,6 +585,114 @@ async def run_openai(
             revisions = next_observation_revisions(revisions, turn.results)
 
 
+def next_chat_request(
+    history: "Sequence[ChatCompletionMessageParam]",
+) -> "tuple[list[ChatCompletionMessageParam], list[ChatCompletionMessageParam]]":
+    # INVARIANT: The request is a copy of the kept history, so appending later
+    # replies to the kept history cannot change a request that was recorded.
+    retained = without_older_images(history)
+    return retained, list(retained)
+
+
+def without_older_images(
+    history: "Sequence[ChatCompletionMessageParam]",
+) -> "list[ChatCompletionMessageParam]":
+    # WHY: The loop resends the whole history, so frames the model already
+    # answered would grow every request. Keep the first observation and the
+    # newest frames, even when later turns added none, and replace the frames
+    # in between with a note.
+    def has_image(message: "ChatCompletionMessageParam") -> bool:
+        content = message.get("content")
+        return (
+            message["role"] == "user"
+            and isinstance(content, list)
+            and any(part["type"] == "image_url" for part in content)
+        )
+
+    roles = [message["role"] for message in history]
+    if "assistant" not in roles:
+        return list(history)
+    first = roles.index("assistant")
+    images = [index for index, message in enumerate(history) if has_image(message)]
+    newest_image = images[-1] if images else -1
+    replies = [index for index in range(newest_image) if roles[index] == "assistant"]
+    newest_frames = replies[-1] if replies else -1
+    trimmed: list[ChatCompletionMessageParam] = []
+    for index, message in enumerate(history):
+        content = message.get("content")
+        if (
+            first < index < newest_frames
+            and message["role"] == "user"
+            and isinstance(content, list)
+        ):
+            parts: list[ChatCompletionContentPartParam] = [
+                {"type": "text", "text": "(Earlier camera image omitted.)"}
+                if part["type"] == "image_url"
+                else part
+                for part in cast("list[ChatCompletionContentPartParam]", content)
+            ]
+            older: ChatCompletionUserMessageParam = {"role": "user", "content": parts}
+            trimmed.append(older)
+        else:
+            trimmed.append(message)
+    return trimmed
+
+
+async def run_openai_chat(
+    robot: AgentRobotTools, task: str, model: str, instructions: str
+) -> None:
+    from openai import AsyncOpenAI
+    from openai.types.chat import ChatCompletionMessageParam
+
+    from hebbian_rua.client.llm.openai_chat import OpenAIChatRobotTools
+
+    robot_tools = OpenAIChatRobotTools(robot)
+    tools = robot_tools.tools
+    # Chat Completions keeps no server-side history, so the loop resends it all.
+    history: list[ChatCompletionMessageParam] = [
+        {"role": "system", "content": instructions},
+        {"role": "user", "content": task},
+    ]
+    async with AsyncOpenAI() as client:
+        revisions: Mapping[str, int] | None = None
+        for turn_number in count(1):
+            if revisions is None or await robot.observation_is_stale(revisions):
+                observation = await robot_tools.observe(wait_for_recovery=True)
+                history.append(observation.message)
+                revisions = observation.revisions
+            with agent_span(robot.tracer, "model turn", {"hebbian.turn": turn_number}):
+                # WHY: Keep the trimmed history, so superseded frames are released
+                # instead of only being left out of the request.
+                history, sent = next_chat_request(history)
+                completion = await client.chat.completions.create(
+                    model=model, messages=sent, tools=tools
+                )
+            async with robot.record_model_turn(
+                provider="openai_chat",
+                model=completion.model,
+                response_id=completion.id,
+                model_input={"messages": sent, "tools": tools},
+                output=completion.model_dump(mode="json"),
+                settings={"model": model},
+                calls=robot_tools.tool_calls(completion),
+                reasoning=[],
+            ) as turn_id:
+                turn = await robot_tools.execute(
+                    completion, expected_revisions=revisions
+                )
+            await robot.save_tool_results(turn_id, turn.results)
+            history.extend(turn.messages)
+            if robot.finish is not None:
+                print(robot.finish.reason)
+                return
+            must_stop = must_stop_after_tools(turn.results)
+            if must_stop or not turn.results:
+                print(completion.choices[0].message.content or "")
+                report_stop(must_stop)
+                return
+            revisions = next_observation_revisions(revisions, turn.results)
+
+
 async def run_anthropic(
     robot: AgentRobotTools, task: str, model: str, instructions: str
 ) -> None:
@@ -792,6 +907,8 @@ async def run_task(
                     instructions,
                     persistent_reasoning=persistent_reasoning,
                 )
+            case "openai_chat":
+                await run_openai_chat(robot, task, model, instructions)
             case "anthropic":
                 await run_anthropic(robot, task, model, instructions)
             case "gemini":
@@ -801,10 +918,15 @@ async def run_task(
             lifecycle.detail = robot.finish.reason
 
 
+def api_key_provider(provider: Provider) -> str:
+    # The Chat Completions provider reuses the OpenAI client and its variables.
+    return "openai" if provider == "openai_chat" else provider
+
+
 def configured_api_key(
     provider: Provider, environment: Mapping[str, str]
 ) -> str | None:
-    primary_key = environment.get(f"{provider.upper()}_API_KEY")
+    primary_key = environment.get(f"{api_key_provider(provider).upper()}_API_KEY")
     if primary_key and primary_key.strip():
         return primary_key
     google_key = environment.get("GOOGLE_API_KEY")
@@ -820,7 +942,13 @@ async def main(
     task: str,
     /,
     *,
-    provider: Annotated[Provider, Parameter(help="Model provider.")],
+    provider: Annotated[
+        Provider,
+        Parameter(
+            help="Model provider. openai_chat speaks Chat Completions to "
+            "OPENAI_BASE_URL, for Ollama, vLLM or OpenRouter."
+        ),
+    ],
     model: Annotated[
         str | None, Parameter(help="Model ID. OpenAI defaults to GPT-6.3 Astra.")
     ] = None,
@@ -867,7 +995,7 @@ async def main(
         return 2
     if configured_api_key(provider, os.environ) is None:
         command_line.error_console.print(
-            f"Set {provider.upper()}_API_KEY before running the agent"
+            f"Set {api_key_provider(provider).upper()}_API_KEY before running the agent"
         )
         return 2
 

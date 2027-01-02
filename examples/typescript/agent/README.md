@@ -41,6 +41,12 @@ Reasoning effort defaults to High. On GPT-6.3 Astra, pass
 polls OpenAI in background mode and includes OpenAI’s clock tool on each turn.
 The deadline is 24 hours and includes time spent waiting on robot tools.
 
+For a Chat Completions server, such as Ollama, vLLM or OpenRouter, pass
+`--provider openai_chat --model ID` and set `OPENAI_BASE_URL` to the server.
+The model needs tool calling, and image input to see the cameras. Reasoning
+effort and inference mode are not sent to these servers. The viewer does not
+list this provider, since its models depend on the server.
+
 Use `--camera wrist,overhead` to select views. The model receives available
 frames and the names of missing feeds on each observation. Losing a feed
 does not stop a running job.

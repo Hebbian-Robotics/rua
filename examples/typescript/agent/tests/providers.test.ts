@@ -1,5 +1,6 @@
 import type { BetaMessage } from "@anthropic-ai/sdk/resources/beta/messages";
 import OpenAI from "openai";
+import type { ChatCompletion } from "openai/resources/chat/completions";
 import type { Response } from "openai/resources/responses/responses";
 import { expect, test, vi } from "vitest";
 import { claudeTurn, claudeUsage } from "../src/providers/claude.js";
@@ -13,6 +14,10 @@ import {
   openaiTurn,
   openaiUsage,
 } from "../src/providers/openai.js";
+import {
+  openaiChatTurn,
+  openaiChatUsage,
+} from "../src/providers/openai-chat.js";
 import { estimateModelCost } from "../src/usage.js";
 
 function claudeMessage(overrides: Record<string, unknown>): BetaMessage {
@@ -347,3 +352,118 @@ test.each(["completed", "poll error", "aborted"] as const)(
     ]);
   },
 );
+
+function chatCompletion(
+  choice: Record<string, unknown>,
+  overrides: Record<string, unknown> = {},
+): ChatCompletion {
+  return {
+    id: "completion-1",
+    object: "chat.completion",
+    created: 0,
+    model: "local-model",
+    choices: [
+      {
+        index: 0,
+        finish_reason: "tool_calls",
+        logprobs: null,
+        ...choice,
+        message: {
+          role: "assistant",
+          content: null,
+          refusal: null,
+          tool_calls: [
+            {
+              id: "c1",
+              type: "function",
+              function: { name: "stop", arguments: "{}" },
+            },
+            {
+              id: "c2",
+              type: "function",
+              function: { name: "stop", arguments: "{oops" },
+            },
+          ],
+          ...(choice["message"] as Record<string, unknown> | undefined),
+        },
+      },
+    ],
+    ...overrides,
+  } as ChatCompletion;
+}
+
+test("a chat completion becomes calls or a refusal; an incomplete one throws", () => {
+  const expectedCalls = [
+    { id: "c1", name: "stop", arguments: {} },
+    { id: "c2", name: "stop", arguments: "{oops" },
+  ];
+  expect(openaiChatTurn(chatCompletion({}))).toMatchObject({
+    kind: "turn",
+    toolCalls: expectedCalls,
+  });
+  // WHY: Compatible servers often finish with "stop" even when they call tools.
+  expect(
+    openaiChatTurn(chatCompletion({ finish_reason: "stop" })),
+  ).toMatchObject({ kind: "turn", toolCalls: expectedCalls });
+  expect(
+    openaiChatTurn(chatCompletion({ finish_reason: "content_filter" })).kind,
+  ).toBe("refusal");
+  expect(
+    openaiChatTurn(chatCompletion({ message: { refusal: "no" } })).kind,
+  ).toBe("refusal");
+  const usage = {
+    prompt_tokens: 10,
+    completion_tokens: 4,
+    total_tokens: 14,
+  };
+  expect(
+    openaiChatTurn(chatCompletion({ finish_reason: "length" }, { usage })),
+  ).toEqual({
+    kind: "failed",
+    message: "OpenAI chat completion incomplete: length",
+    usage: {
+      model: "local-model",
+      inputTokens: 10,
+      cachedInputTokens: 0,
+      outputTokens: 4,
+      reasoningTokens: 0,
+      cacheWriteTokens: 0,
+    },
+  });
+  const twoChoices = chatCompletion({});
+  expect(
+    openaiChatTurn({
+      ...twoChoices,
+      choices: [...twoChoices.choices, ...twoChoices.choices],
+    }),
+  ).toMatchObject({
+    kind: "failed",
+    message: "Expected one completion choice, got 2",
+  });
+});
+
+test("chat completion usage reads optional token details", () => {
+  expect(openaiChatUsage(chatCompletion({}))).toBeNull();
+  expect(
+    openaiChatUsage(
+      chatCompletion(
+        {},
+        {
+          usage: {
+            prompt_tokens: 10,
+            completion_tokens: 4,
+            total_tokens: 14,
+            prompt_tokens_details: { cached_tokens: 6 },
+          },
+        },
+      ),
+    ),
+  ).toEqual({
+    model: "local-model",
+    inputTokens: 10,
+    cachedInputTokens: 6,
+    outputTokens: 4,
+    reasoningTokens: 0,
+    cacheWriteTokens: 0,
+  });
+});
