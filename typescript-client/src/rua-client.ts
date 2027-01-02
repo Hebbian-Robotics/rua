@@ -7,6 +7,7 @@ import {
   type AgentHistoryPageSchemaType,
   type CompilationOutcomeSchemaType,
   type CompiledJobSchemaType,
+  type ControlGroupStateSchemaType,
   commandSubmissionRequestSchema,
   compiledJobSchema,
   type ExecutionTraceSchemaType,
@@ -56,6 +57,11 @@ import type {
   TraceContext,
   TraceSpan,
 } from "./server-types.js";
+import {
+  type SourceFrameReadings,
+  sharedFrameReadings,
+  sourceFrameReadings,
+} from "./source-frame.js";
 import { tracingEnabled } from "./telemetry.js";
 
 export type JobTraceContext = JobTraceContextSchemaType;
@@ -183,6 +189,16 @@ export interface RuaClient extends JobRequests, LiveServer, RobotConnection {
     selection: ObservationRequestSchemaType,
     signal?: AbortSignal,
   ): Promise<ObservationAnswerSchemaType>;
+  /**
+   * Wait for readings from one shared source frame across control groups, in argument
+   * order. Pass the previous frame ID to wait for the next scene. Rejects with
+   * `RuaTimeoutError` when no shared frame arrives in time.
+   */
+  waitForSourceFrame(
+    controlGroups: readonly string[],
+    previous?: string | null,
+    options?: { signal?: AbortSignal; timeoutMilliseconds?: number },
+  ): Promise<ControlGroupStateSchemaType[]>;
   getOperation(operationId: string): Promise<OperationStatusSchemaType>;
   previewPoses(
     body: z.input<typeof posePreviewBatchRequestSchema>,
@@ -607,7 +623,47 @@ export function createRuaClient(
     return id;
   }
 
+  async function waitForSourceFrame(
+    controlGroups: readonly string[],
+    previous?: string | null,
+    options: { signal?: AbortSignal; timeoutMilliseconds?: number } = {},
+  ): Promise<ControlGroupStateSchemaType[]> {
+    const requested = new Set(controlGroups);
+    if (
+      requested.size === 0 ||
+      requested.size !== controlGroups.length ||
+      requested.has("")
+    )
+      throw new RangeError("Pass one or more distinct control group names");
+    let prior: SourceFrameReadings = new Map();
+    let matched: ControlGroupStateSchemaType[] | null = null;
+    await live.waitForState(
+      (state) => {
+        const current = sourceFrameReadings(state, controlGroups);
+        const shared = sharedFrameReadings(
+          prior,
+          current,
+          controlGroups,
+          previous,
+        );
+        prior = current;
+        matched = shared;
+        return shared !== null;
+      },
+      {
+        signal: options.signal,
+        timeoutMilliseconds: options.timeoutMilliseconds,
+      },
+    );
+    if (matched === null)
+      throw new Error(
+        "No shared source frame arrived for the requested groups",
+      );
+    return matched;
+  }
+
   const connection: RuaClient = {
+    waitForSourceFrame,
     dispatchInteractive,
     startInteractiveJob(options) {
       const job = createInteractiveJob(dispatchInteractive, options);

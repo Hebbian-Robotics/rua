@@ -42,8 +42,9 @@ export function commandRecord(
   };
 }
 
-interface ControlGroupOptions {
+export interface ControlGroupOptions {
   controlGroup?: string;
+  sourceFrameId?: string | null;
   mode?: string;
   sampledAt?: number | null;
   activeCommandId?: string;
@@ -86,6 +87,7 @@ function controlGroupState(options: ControlGroupOptions) {
     tool: null,
     interlocks: [],
     revision: options.revision ?? 0,
+    source_frame_id: options.sourceFrameId ?? null,
   };
 }
 
