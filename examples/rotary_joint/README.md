@@ -71,3 +71,19 @@ Add `--work-directory /tmp/rua-turntable` to the server command. Connect
 your simulator to `/tmp/rua-turntable/turntable.plant.sock`, send
 `["rotation"]` as the joint names and use one-element feedback vectors with
 `gripper_angle` set to `null`.
+
+### Try a moving turntable
+
+[`turntable_sim.py`](turntable_sim.py) is a small socket simulator for this
+example. It models inertia, friction and a PID position controller, so the
+platform follows each target with a short delay instead of jumping to it. With
+the changes above, start the server and controller, then run the simulator from
+the checkout root before the controller's 30 second connection timeout.
+
+```sh
+uv run --locked python examples/rotary_joint/turntable_sim.py /tmp/rua-turntable
+```
+
+Then connect, enable the group and run the 30° move as before. The inertia and
+friction are estimates. Change them at the top of the file to see how the
+controller gains follow.
